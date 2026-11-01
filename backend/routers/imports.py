@@ -136,19 +136,57 @@ $folder.Dispose()
             path = result.stdout.strip()
 
         else:  # Linux
-            # Try zenity first (GNOME), then kdialog (KDE)
             path = None
-            for cmd in [
-                ["zenity", "--file-selection", "--directory", "--title=Select Source Folder"],
-                ["kdialog", "--getexistingdirectory", ".", "--title", "Select Source Folder"],
-            ]:
-                try:
-                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-                    if result.returncode == 0:
-                        path = result.stdout.strip()
-                        break
-                except FileNotFoundError:
-                    continue
+
+            # Use tkinter (built into Python, most reliable cross-platform)
+            try:
+                print("[Browse] Using tkinter file dialog")
+                import tkinter as tk
+                from tkinter import filedialog
+
+                # Create hidden root window
+                root = tk.Tk()
+                root.withdraw()  # Hide the main window
+                root.attributes('-topmost', True)  # Bring dialog to front
+
+                # Open folder selection dialog
+                path = filedialog.askdirectory(
+                    title="Select Source Folder",
+                    initialdir=os.path.expanduser("~")
+                )
+
+                root.destroy()
+
+                if path:
+                    print(f"[Browse] Selected: {path}")
+                else:
+                    print("[Browse] User cancelled")
+                    return {"path": None, "cancelled": True}
+
+            except Exception as tk_error:
+                print(f"[Browse] tkinter failed: {tk_error}, trying zenity/kdialog")
+
+                # Fallback: Try zenity (GNOME), then kdialog (KDE)
+                for cmd in [
+                    ["zenity", "--file-selection", "--directory", "--title=Select Source Folder"],
+                    ["kdialog", "--getexistingdirectory", os.path.expanduser("~"), "--title", "Select Source Folder"],
+                ]:
+                    try:
+                        print(f"[Browse] Trying: {' '.join(cmd)}")
+                        result = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                            env={**os.environ, 'DISPLAY': os.environ.get('DISPLAY', ':0')}
+                        )
+                        if result.returncode == 0 and result.stdout.strip():
+                            path = result.stdout.strip()
+                            break
+                        elif result.returncode == 1:
+                            return {"path": None, "cancelled": True}
+                    except (FileNotFoundError, subprocess.TimeoutExpired):
+                        continue
 
         if path:
             return {"path": path, "cancelled": False}

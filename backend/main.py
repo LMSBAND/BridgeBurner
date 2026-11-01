@@ -30,6 +30,17 @@ async def lifespan(app):
 
 app = FastAPI(title="Bridge Burner", version="2.0.0", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def no_cache_frontend(request, call_next):
+    """Make the browser revalidate pages, static assets, and images so updates show up"""
+    response = await call_next(request)
+    path = request.url.path
+    # Files/thumbnails too: a darktable edit changes what's served at the same URL
+    if path == "/" or path.startswith("/static/") or "/files/" in path or "/thumbnail/" in path:
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 # Include routers
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(imports.router, prefix="/api/import", tags=["import"])
@@ -82,8 +93,9 @@ if __name__ == "__main__":
     # On Windows, also handle CTRL_CLOSE_EVENT via atexit
     atexit.register(cleanup_and_exit)
 
-    # Open browser in background thread
-    threading.Thread(target=open_browser, daemon=True).start()
+    # Open browser in background thread (launcher sets BRIDGEBURNER_NO_BROWSER and opens its own window)
+    if not os.environ.get("BRIDGEBURNER_NO_BROWSER"):
+        threading.Thread(target=open_browser, daemon=True).start()
 
     # Run the server
     # When frozen (exe), disable uvicorn's fancy logging to avoid isatty errors

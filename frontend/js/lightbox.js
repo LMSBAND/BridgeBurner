@@ -37,6 +37,8 @@ const Lightbox = {
             btnCull: document.getElementById('lightbox-cull'),
             btnKeep: document.getElementById('lightbox-keep'),
             btnGimp: document.getElementById('lightbox-gimp'),
+            btnDarktable: document.getElementById('lightbox-darktable'),
+            btnQuickJpg: document.getElementById('lightbox-quickjpg'),
         };
     },
 
@@ -56,6 +58,8 @@ const Lightbox = {
         this.elements.btnCull.addEventListener('click', debounceAsync(() => this.cull()));
         this.elements.btnKeep.addEventListener('click', debounceAsync(() => this.keep()));
         this.elements.btnGimp.addEventListener('click', debounceAsync(() => this.openInGimp()));
+        this.elements.btnDarktable.addEventListener('click', debounceAsync(() => this.openInDarktable()));
+        this.elements.btnQuickJpg.addEventListener('click', debounceAsync(() => this.quickJpg()));
 
         // Keyboard navigation
         document.addEventListener('keydown', (e) => this.handleKeyboard(e));
@@ -105,16 +109,26 @@ const Lightbox = {
             this.elements.video.style.display = 'block';
             this.elements.video.src = fileUrl;
             this.elements.btnGimp.style.display = 'none';
+            this.elements.btnDarktable.style.display = 'none';
+            this.elements.btnQuickJpg.style.display = 'none';
         } else {
             this.elements.video.style.display = 'none';
             this.elements.video.src = '';
             this.elements.image.style.display = 'block';
             this.elements.image.src = fileUrl;
             this.elements.btnGimp.style.display = '';
+            this.elements.btnDarktable.style.display = '';
+            this.elements.btnQuickJpg.style.display = '';
         }
 
+        // Exports: no culling, no re-export
+        const isExport = !!file.is_export;
+        this.elements.btnCull.style.display = isExport ? 'none' : '';
+        this.elements.btnKeep.style.display = isExport ? 'none' : '';
+        if (isExport) this.elements.btnQuickJpg.style.display = 'none';
+
         // Update info
-        this.elements.filename.textContent = file.filename;
+        this.elements.filename.textContent = file.display_name || file.filename;
         this.elements.counter.textContent = `${this.currentIndex + 1} / ${this.files.length}`;
 
         // Update cull/keep button states
@@ -163,7 +177,7 @@ const Lightbox = {
      */
     async cull() {
         const file = this.files[this.currentIndex];
-        if (!file) return;
+        if (!file || file.is_export) return;
 
         try {
             await API.cullFile(this.projectName, file.filename);
@@ -197,7 +211,7 @@ const Lightbox = {
      */
     async keep() {
         const file = this.files[this.currentIndex];
-        if (!file) return;
+        if (!file || file.is_export) return;
 
         try {
             await API.keepFile(this.projectName, file.filename);
@@ -223,6 +237,58 @@ const Lightbox = {
         } catch (error) {
             App.showToast('Failed to keep file', 'error');
             console.error(error);
+        }
+    },
+
+    /**
+     * Export current file as a full-res JPEG to the project's Exports folder
+     */
+    async quickJpg() {
+        const file = this.files[this.currentIndex];
+        if (!file || file.type === 'video' || file.is_export) return;
+
+        App.showToast(`Exporting ${file.filename}...`, 'info');
+        try {
+            const response = await fetch(`/api/projects/${this.projectName}/quick-jpg`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filepath: file.filepath })
+            });
+            const data = await response.json();
+            if (response.ok) {
+                App.showToast(data.message, 'success');
+                App.refreshExports();
+            } else {
+                App.showToast(data.detail || 'Quick JPG failed', 'error');
+            }
+        } catch (error) {
+            console.error('Quick JPG failed:', error);
+            App.showToast('Quick JPG failed', 'error');
+        }
+    },
+
+    /**
+     * Open current file in darktable
+     */
+    async openInDarktable() {
+        const file = this.files[this.currentIndex];
+        if (!file || file.type === 'video') return;
+
+        try {
+            const response = await fetch(`/api/projects/${this.projectName}/open-in-darktable`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filepath: file.filepath })
+            });
+            const data = await response.json();
+            if (response.ok) {
+                App.showToast(data.message, 'success');
+            } else {
+                App.showToast(data.detail || 'Failed to open in darktable', 'error');
+            }
+        } catch (error) {
+            console.error('Failed to open in darktable:', error);
+            App.showToast('Failed to open in darktable', 'error');
         }
     },
 
@@ -417,6 +483,14 @@ const Lightbox = {
             case 'g':
             case 'G':
                 this.openInGimp();
+                break;
+            case 'd':
+            case 'D':
+                this.openInDarktable();
+                break;
+            case 'j':
+            case 'J':
+                this.quickJpg();
                 break;
         }
     }

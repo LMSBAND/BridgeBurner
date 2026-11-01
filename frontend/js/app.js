@@ -37,6 +37,7 @@ const App = {
     currentProject: null,
     files: [],
     filteredFiles: [],
+    exports: [],
     currentFilter: 'all',
 
     // DOM elements (cached on init)
@@ -109,6 +110,12 @@ const App = {
         document.getElementById('btn-help')?.addEventListener('click', debounce(() => this.showHelpModal()));
         document.getElementById('help-close')?.addEventListener('click', debounce(() => this.hideHelpModal()));
         document.querySelector('#help-modal .modal-overlay')?.addEventListener('click', () => this.hideHelpModal());
+
+        // Manifesto modal
+        const manifesto = document.getElementById('manifesto-modal');
+        document.getElementById('btn-notice')?.addEventListener('click', () => manifesto?.classList.remove('hidden'));
+        document.getElementById('manifesto-close')?.addEventListener('click', () => manifesto?.classList.add('hidden'));
+        manifesto?.querySelector('.modal-overlay')?.addEventListener('click', () => manifesto.classList.add('hidden'));
 
         // Delete culled button (async debounce - waits for operation to complete)
         this.elements.btnDeleteCulled.addEventListener('click', debounceAsync(() => this.deleteCulled()));
@@ -224,6 +231,7 @@ const App = {
             const project = await API.getProject(name);
             this.currentProject = project;
             this.files = project.files;
+            this.exports = project.exports || [];
             this.elements.projectName.textContent = project.name;
 
             // Load project notes
@@ -234,6 +242,7 @@ const App = {
 
             this.setFilter('all');
             this.updateStats();
+            this.updateExportsTab();
             this.showView('detail');
         } catch (error) {
             this.showToast('Failed to load project', 'error');
@@ -255,6 +264,29 @@ const App = {
     },
 
     /**
+     * Show export count on the Exports tab
+     */
+    updateExportsTab() {
+        const tab = document.getElementById('filter-exports');
+        if (tab) tab.textContent = this.exports.length ? `Exports (${this.exports.length})` : 'Exports';
+    },
+
+    /**
+     * Re-fetch the exports list (after a Quick JPG)
+     */
+    async refreshExports() {
+        if (!this.currentProject) return;
+        try {
+            const project = await API.getProject(this.currentProject.name);
+            this.exports = project.exports || [];
+            this.updateExportsTab();
+            if (this.currentFilter === 'exports' && !Lightbox.isOpen) this.setFilter('exports');
+        } catch (error) {
+            console.error('Failed to refresh exports:', error);
+        }
+    },
+
+    /**
      * Set filter and re-render grid
      */
     setFilter(filter) {
@@ -266,7 +298,7 @@ const App = {
         });
 
         // Filter files
-        this.filteredFiles = this.files.filter(file => {
+        this.filteredFiles = filter === 'exports' ? [...this.exports] : this.files.filter(file => {
             if (filter === 'all') return true;
             if (filter === 'unassigned') return !file.culled && !file.kept;
             if (filter === 'kept') return file.kept;
@@ -295,7 +327,7 @@ const App = {
                 ? API.getThumbnailUrl(this.currentProject.name, file.filename)
                 : '';
             const isVideo = file.type === 'video';
-            const hasEdits = file.has_xcf || file.has_tif;
+            const hasEdits = file.has_xcf || file.has_tif || file.has_darktable;
 
             return `
                 <div class="grid-item ${file.culled ? 'culled' : ''}"
@@ -305,6 +337,7 @@ const App = {
                         <div class="edit-indicators">
                             ${file.has_xcf ? '<span class="edit-badge badge-xcf" title="Has GIMP project">XCF</span>' : ''}
                             ${file.has_tif ? '<span class="edit-badge badge-tif" title="Has TIFF export">TIF</span>' : ''}
+                            ${file.has_darktable ? '<span class="edit-badge badge-dt" title="Edited in darktable">DT</span>' : ''}
                         </div>
                     ` : ''}
                     ${file.can_thumbnail
@@ -312,13 +345,14 @@ const App = {
                         : `<div class="file-icon">${isVideo ? '🎬' : '📄'}</div>`
                     }
                     <div class="grid-item-info">
-                        <span class="filename">${this.escapeHtml(file.filename)}</span>
+                        <span class="filename">${this.escapeHtml(file.display_name || file.filename)}</span>
                         ${file.culled ? '<span class="badge badge-culled">CULLED</span>' : ''}
                     </div>
+                    ${file.is_export ? '' : `
                     <div class="grid-item-actions">
                         <button class="btn-icon btn-cull" title="Cull (X)">✕</button>
                         <button class="btn-icon btn-keep" title="Keep (K)">✓</button>
-                    </div>
+                    </div>`}
                 </div>
             `;
         }).join('');
@@ -333,14 +367,12 @@ const App = {
                 }
             });
 
-            // Cull button
-            item.querySelector('.btn-cull').addEventListener('click', (e) => {
+            // Cull / keep buttons (not present on exports)
+            item.querySelector('.btn-cull')?.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.toggleCull(item.dataset.filename, true);
             });
-
-            // Keep button
-            item.querySelector('.btn-keep').addEventListener('click', (e) => {
+            item.querySelector('.btn-keep')?.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.toggleCull(item.dataset.filename, false);
             });
@@ -443,8 +475,13 @@ const App = {
             return;
         }
 
-        // Close help modal on Escape
+        // Close help / manifesto modal on Escape
         if (e.key === 'Escape') {
+            const manifestoModal = document.getElementById('manifesto-modal');
+            if (manifestoModal && !manifestoModal.classList.contains('hidden')) {
+                manifestoModal.classList.add('hidden');
+                return;
+            }
             const helpModal = document.getElementById('help-modal');
             if (helpModal && !helpModal.classList.contains('hidden')) {
                 this.hideHelpModal();

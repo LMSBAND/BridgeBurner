@@ -11,6 +11,9 @@ A fast, keyboard-driven photo culling and organization tool. Built for photograp
 - **Date-Based Import** - Preview photos by date and select which dates to import
 - **GoPro Conversion** - Auto-detects GoPro files and converts to editing-friendly formats (DNxHD, ProRes, etc.)
 - **Open in GIMP** - Press G to open RAW files in GIMP (converts to TIFF via darktable)
+- **Open in darktable** - Press D to open the current photo in darktable
+- **darktable Edits Show Up** - Photos edited in darktable display their edited version (DT badge), re-rendered whenever you change the edit
+- **Quick JPG** - Press J to export a full-res JPEG (with darktable edits) to the project's Exports folder; browse them in the Exports tab
 - **Project Organization** - Organizes files into RAW/JPEG/Video/Other folders
 - **Project Notes** - Add notes to projects for future reference
 
@@ -18,8 +21,10 @@ A fast, keyboard-driven photo culling and organization tool. Built for photograp
 
 - Python 3.10+
 - FFmpeg (for video conversion)
-- GIMP 3 (optional, for "Open in GIMP" feature)
-- darktable (optional, for RAW to TIFF conversion)
+- GIMP 3 (optional, for "Open in GIMP")
+- darktable (optional, for RAW conversion, darktable edits, Quick JPG, "Open in darktable")
+
+GIMP and darktable are found automatically: standard install paths on Windows; native packages or Flatpak (`org.gimp.GIMP`, `org.darktable.Darktable`) on Linux.
 
 ## Installation
 
@@ -46,18 +51,30 @@ A fast, keyboard-driven photo culling and organization tool. Built for photograp
    build_exe.bat
    ```
 
-### Linux/macOS
+### Linux
 
 ```bash
 git clone https://github.com/bleavelle/BridgeBurner.git
 cd BridgeBurner
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python backend/main.py
+./setup.sh
 ```
 
-Then open http://localhost:8000 in your browser.
+Setup creates the virtualenv, installs dependencies, checks for ffmpeg/darktable/GIMP, and adds **BridgeBurner** to your app menu (use `./setup.sh --no-desktop` to skip that).
+
+- Launch from the app menu, or run `bridgeburner` - starts the server in the background and opens an app window
+- Or run `./run.sh` to run the server in a terminal and open your browser
+
+### macOS
+
+```bash
+git clone https://github.com/bleavelle/BridgeBurner.git
+cd BridgeBurner
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python backend/main.py
+```
+
+Then open http://localhost:8000 in your browser. (Untested - GIMP/darktable integration isn't wired up for macOS yet.)
 
 ## Keyboard Shortcuts (Lightbox)
 
@@ -66,7 +83,10 @@ Then open http://localhost:8000 in your browser.
 | Left/Right Arrow | Previous/Next photo |
 | X | Cull (mark for deletion) |
 | K | Keep (unmark) |
+| Space | Toggle cull |
 | G | Open in GIMP |
+| D | Open in darktable |
+| J | Quick JPG export |
 | Escape | Exit lightbox |
 
 ## Project Structure
@@ -77,13 +97,15 @@ BridgeBurner/
 │   ├── main.py        # Entry point
 │   ├── config.py      # Configuration
 │   ├── routers/       # API endpoints
-│   └── services/      # Video conversion, etc.
+│   ├── services/      # Thumbnails, darktable renders, app lookup, video conversion
+│   └── tests/         # Unit tests
 ├── frontend/          # Vanilla HTML/CSS/JS frontend
 │   ├── index.html
 │   ├── css/
 │   └── js/
 ├── ffmpeg/            # Bundled FFmpeg (Windows)
-└── tests/             # Unit tests
+├── setup.sh / run.sh  # Linux setup + launcher
+└── setup.bat / run.bat # Windows setup + launcher
 ```
 
 ## Contributing
@@ -93,12 +115,11 @@ This project was built quickly and there's lots of room for improvement. If you'
 ### TODO List
 
 **Cross-Platform Support**
-- [ ] Linux support for GIMP/darktable paths (currently hardcoded to Windows)
+- [x] Linux support for GIMP/darktable paths (native + Flatpak)
 - [ ] macOS support and testing
-- [ ] Linux folder picker (zenity/kdialog is partially implemented but untested)
 
 **Features**
-- [ ] Batch export selected photos
+- [ ] Batch export selected photos (single-photo Quick JPG exists)
 - [ ] Star ratings (1-5) in addition to keep/cull
 - [ ] Color labels
 - [ ] Search/filter by filename, date, rating
@@ -135,7 +156,7 @@ This project was built quickly and there's lots of room for improvement. If you'
 1. Fork the repo
 2. Create a branch for your feature
 3. Make your changes
-4. Run tests: `pytest backend/tests/`
+4. Run tests: `cd backend && pytest tests/`
 5. Submit a PR
 
 No contribution is too small - even fixing typos in this AI-generated README helps!

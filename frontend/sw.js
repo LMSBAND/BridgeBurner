@@ -3,7 +3,7 @@
  * Enables PWA functionality and offline support for static assets
  */
 
-const CACHE_NAME = 'bridge-burner-v2';
+const CACHE_NAME = 'bridge-burner-v4';
 const STATIC_ASSETS = [
     '/',
     '/static/css/style.css',
@@ -50,32 +50,16 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Cache-first strategy for static assets
+    // Network-first for static assets (always pick up new code), cache as offline fallback
     event.respondWith(
-        caches.match(request).then((cachedResponse) => {
-            if (cachedResponse) {
-                // Return cached version, but also update cache in background
-                fetch(request).then((response) => {
-                    if (response.ok) {
-                        caches.open(CACHE_NAME).then((cache) => {
-                            cache.put(request, response);
-                        });
-                    }
-                });
-                return cachedResponse;
-            }
-
-            // Not in cache, fetch from network
-            return fetch(request).then((response) => {
-                // Cache successful responses for static assets
-                if (response.ok && !url.pathname.startsWith('/api/')) {
+        fetch(request, { cache: 'no-cache' })
+            .then((response) => {
+                if (response.ok) {
                     const responseClone = response.clone();
-                    caches.open(CACHE_NAME).then((cache) => {
-                        cache.put(request, responseClone);
-                    });
+                    caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
                 }
                 return response;
-            });
-        })
+            })
+            .catch(() => caches.match(request))
     );
 });

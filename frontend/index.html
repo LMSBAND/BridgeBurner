@@ -12,6 +12,9 @@
 <body>
     <!-- Header -->
     <header class="header">
+        <a href="https://lmsband.github.io/LMS/" target="_blank" rel="noopener" class="shakebot-link" title="LMS - lmsband.github.io/LMS">
+            <img src="/static/shakebot.gif" alt="LMS shakebot" class="shakebot">
+        </a>
         <h1 class="logo">
             <span class="fire">🔥</span> Bridge Burner <span class="fire">🔥</span>
         </h1>
@@ -20,6 +23,7 @@
             <button id="btn-import" class="nav-btn">Import</button>
             <button id="btn-settings" class="nav-btn">Settings</button>
             <button id="btn-help" class="nav-btn">Help</button>
+            <button id="btn-notice" class="nav-btn nav-btn-notice">Notice</button>
         </nav>
     </header>
 
@@ -69,6 +73,7 @@
                 <button class="filter-tab" data-filter="image">Images</button>
                 <button class="filter-tab" data-filter="raw">RAW</button>
                 <button class="filter-tab" data-filter="video">Video</button>
+                <button class="filter-tab" data-filter="exports" id="filter-exports">Exports</button>
             </div>
 
             <!-- Image Grid -->
@@ -296,6 +301,8 @@
                         <li><kbd>Space</kbd> Toggle cull</li>
                         <li><kbd>Esc</kbd> Close lightbox</li>
                         <li><kbd>G</kbd> Open in GIMP</li>
+                        <li><kbd>D</kbd> Open in darktable</li>
+                        <li><kbd>J</kbd> Quick JPG export</li>
                     </ul>
                 </div>
                 <div class="form-group">
@@ -326,11 +333,31 @@
                 <button id="lightbox-cull" class="btn btn-danger">Cull (X)</button>
                 <button id="lightbox-keep" class="btn btn-success">Keep (K)</button>
                 <button id="lightbox-gimp" class="btn btn-secondary">Open in GIMP (G)</button>
+                <button id="lightbox-darktable" class="btn btn-secondary">Open in darktable (D)</button>
+                <button id="lightbox-quickjpg" class="btn btn-secondary">Quick JPG (J)</button>
             </div>
         </div>
     </div>
 
     <!-- Help Modal -->
+    <div id="manifesto-modal" class="modal hidden">
+        <div class="modal-overlay"></div>
+        <div class="modal-content manifesto-content">
+            <button id="manifesto-close" class="modal-close">&times;</button>
+            <img src="/static/shakebot.gif" alt="LMS shakebot" class="manifesto-bot">
+            <h2>THEY ARE TRYING TO<br>STEAL YOUR COMPUTER</h2>
+            <p class="manifesto">
+                The algorithms in our favorite software are decades old.
+                A mathematical model is a truth about the world, not a copyrightable product.
+                Our digital products are all Turing machines replicating our favorite physical machines, with math.
+                You do not have to stay a slave to subscription software.
+                Install Linux. Build your own tools. Believe in yourself.
+            </p>
+            <p class="manifesto-cta">INSTALL LINUX NOW.</p>
+            <a href="https://lmsband.github.io/LMS/" target="_blank" rel="noopener" class="manifesto-link">lmsband.github.io/LMS</a>
+        </div>
+    </div>
+
     <div id="help-modal" class="modal hidden">
         <div class="modal-overlay"></div>
         <div class="modal-content help-modal-content">
@@ -352,6 +379,8 @@
                 <tr><td><kbd>K</kbd></td><td>Keep (unmark)</td></tr>
                 <tr><td><kbd>Space</kbd></td><td>Toggle cull status</td></tr>
                 <tr><td><kbd>G</kbd></td><td>Open in GIMP (RAW files)</td></tr>
+                <tr><td><kbd>D</kbd></td><td>Open in darktable</td></tr>
+                <tr><td><kbd>J</kbd></td><td>Quick JPG (full-res, with darktable edits) to Exports/</td></tr>
                 <tr><td><kbd>Esc</kbd></td><td>Close lightbox</td></tr>
             </table>
 

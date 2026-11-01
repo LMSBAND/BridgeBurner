@@ -23,9 +23,12 @@ from config import (
     VIDEO_EXTENSIONS,
 )
 from services.files import get_project_files, get_file_info
-from services.thumbnails import get_or_create_thumbnail, get_or_create_preview
+from services.thumbnails import get_or_create_thumbnail, get_or_create_preview, get_or_create_darktable_render, has_darktable_edits, export_full_jpeg
+from services.apps import find_darktable_cli, find_darktable, find_gimp
 
 router = APIRouter()
+
+
 
 
 class CullRequest(BaseModel):
@@ -172,6 +175,7 @@ async def get_project(name: str, background_tasks: BackgroundTasks):
         base_name = os.path.splitext(info["filename"])[0].lower()
         info["has_xcf"] = base_name in existing_xcf
         info["has_tif"] = base_name in existing_tif
+        info["has_darktable"] = has_darktable_edits(filepath)
         file_list.append(info)
 
     # Sort by filename
@@ -186,6 +190,7 @@ async def get_project(name: str, background_tasks: BackgroundTasks):
         "name": name,
         "path": project_path,
         "files": file_list,
+        "exports": list_exports(project_path),
         "metadata": metadata,
         "stats": {
             "total": len(files),
@@ -212,6 +217,36 @@ async def delete_project(name: str):
         raise HTTPException(status_code=500, detail=f"Failed to delete project: {str(e)}")
 
 
+EXPORTS_DIR = "Exports"
+
+
+def resolve_export_path(project_path: str, filename: str) -> Optional[str]:
+    """Resolve an 'Exports/<file>' name to a path inside the project's Exports folder"""
+    parts = filename.replace("\\", "/").split("/")
+    if len(parts) != 2 or parts[0] != EXPORTS_DIR or parts[1] in ("", ".", ".."):
+        return None
+    path = os.path.join(project_path, EXPORTS_DIR, parts[1])
+    return path if os.path.isfile(path) else None
+
+
+def list_exports(project_path: str) -> list:
+    """Quick JPG exports in the project's Exports folder, newest first"""
+    exports_dir = os.path.join(project_path, EXPORTS_DIR)
+    if not os.path.isdir(exports_dir):
+        return []
+    exports = []
+    for f in os.listdir(exports_dir):
+        if f.startswith(".") or os.path.splitext(f)[1].lower() not in (".jpg", ".jpeg"):
+            continue
+        info = get_file_info(os.path.join(exports_dir, f))
+        info["display_name"] = f
+        info["filename"] = f"{EXPORTS_DIR}/{f}"
+        info["is_export"] = True
+        exports.append(info)
+    exports.sort(key=lambda e: e["modified"], reverse=True)
+    return exports
+
+
 @router.get("/{name}/files/{filename:path}")
 async def get_file(name: str, filename: str):
     """Serve an image/video file (converts RAW to JPEG for browser display)"""
@@ -221,6 +256,10 @@ async def get_file(name: str, filename: str):
     if not is_valid_project(project_path):
         raise HTTPException(status_code=404, detail=f"Project '{name}' not found")
 
+    export_path = resolve_export_path(project_path, filename)
+    if export_path:
+        return FileResponse(export_path, media_type="image/jpeg")
+
     # Search for file in all subdirectories
     for subdir in PROJECT_SUBDIRS:
         filepath = os.path.join(project_path, subdir, filename)
@@ -228,6 +267,9 @@ async def get_file(name: str, filename: str):
             # Check if it's a RAW file - need to convert for browser
             ext = os.path.splitext(filename)[1].lower()
             if ext in RAW_EXTENSIONS:
+                dt_render = get_or_create_darktable_render(filepath, project_path)
+                if dt_render:
+                    return FileResponse(dt_render, media_type="image/jpeg")
                 preview_path = get_or_create_preview(filepath, project_path)
                 if preview_path and os.path.exists(preview_path):
                     return FileResponse(preview_path, media_type="image/jpeg")
@@ -245,6 +287,11 @@ async def get_thumbnail(name: str, filename: str):
 
     if not is_valid_project(project_path):
         raise HTTPException(status_code=404, detail=f"Project '{name}' not found")
+
+    export_path = resolve_export_path(project_path, filename)
+    if export_path:
+        thumbnail_path = get_or_create_thumbnail(export_path, project_path)
+        return FileResponse(thumbnail_path if thumbnail_path and os.path.exists(thumbnail_path) else export_path)
 
     # Search for file in all subdirectories
     for subdir in PROJECT_SUBDIRS:
@@ -358,10 +405,7 @@ class OpenInAppRequest(BaseModel):
 
 def convert_raw_for_gimp(raw_path: str, project_path: str) -> str:
     """Convert RAW file to TIFF using darktable-cli for GIMP editing"""
-    darktable_cli = r"C:\Program Files\darktable\bin\darktable-cli.exe"
-
-    if not os.path.exists(darktable_cli):
-        raise FileNotFoundError("darktable-cli not found")
+    darktable_cli = find_darktable_cli()
 
     # Output to a temp folder in the project
     temp_dir = os.path.join(project_path, ".gimp_temp")
@@ -386,8 +430,7 @@ def convert_raw_for_gimp(raw_path: str, project_path: str) -> str:
     raw_path_unix = raw_path.replace("\\", "/")
     output_path_unix = output_path.replace("\\", "/")
 
-    cmd = [
-        darktable_cli,
+    cmd = darktable_cli + [
         raw_path_unix,
         output_path_unix,
         "--hq", "true"
@@ -524,11 +567,78 @@ async def open_in_gimp(name: str, request: OpenInAppRequest):
 
     try:
         # GIMP 3 from Windows Store - use the app execution alias
-        gimp_exe = os.path.expanduser(r"~\AppData\Local\Microsoft\WindowsApps\gimp-3.exe")
-        subprocess.Popen([gimp_exe, file_to_open])
+        gimp_cmd = find_gimp()
+        subprocess.Popen(gimp_cmd + [file_to_open])
         return {"success": True, "message": f"Opening in GIMP: {os.path.basename(file_to_open)}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open GIMP: {str(e)}")
+
+
+@router.post("/{name}/open-in-darktable")
+async def open_in_darktable(name: str, request: OpenInAppRequest):
+    """Open an image file in darktable"""
+    library_path = get_library_path()
+    project_path = os.path.join(library_path, name)
+
+    if not os.path.exists(project_path):
+        raise HTTPException(status_code=404, detail=f"Project not found: {name}")
+
+    filepath = request.filepath
+    if not os.path.isabs(filepath):
+        filepath = os.path.join(project_path, filepath)
+    filepath = os.path.normpath(filepath)
+
+    # Security check - must be within project
+    if not filepath.startswith(os.path.normpath(project_path)):
+        raise HTTPException(status_code=403, detail="Access denied - file outside project")
+
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail=f"File not found: {filepath}")
+
+    try:
+        darktable_cmd = find_darktable()
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail="darktable not installed")
+
+    try:
+        subprocess.Popen(darktable_cmd + [filepath])
+        return {"success": True, "message": f"Opening in darktable: {os.path.basename(filepath)}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to open darktable: {str(e)}")
+
+
+@router.post("/{name}/quick-jpg")
+def quick_jpg(name: str, request: OpenInAppRequest):
+    """Export a full-res JPEG (with darktable edits if any) to the project's Exports folder"""
+    library_path = get_library_path()
+    project_path = os.path.join(library_path, name)
+
+    if not os.path.exists(project_path):
+        raise HTTPException(status_code=404, detail=f"Project not found: {name}")
+
+    filepath = request.filepath
+    if not os.path.isabs(filepath):
+        filepath = os.path.join(project_path, filepath)
+    filepath = os.path.normpath(filepath)
+
+    # Security check - must be within project
+    if not filepath.startswith(os.path.normpath(project_path)):
+        raise HTTPException(status_code=403, detail="Access denied - file outside project")
+
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail=f"File not found: {filepath}")
+
+    base_name = os.path.splitext(os.path.basename(filepath))[0]
+    out_path = os.path.join(project_path, EXPORTS_DIR, f"{base_name}.jpg")
+
+    try:
+        export_full_jpeg(filepath, out_path)
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail="darktable not installed - needed for RAW export")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    return {"success": True, "path": out_path, "message": f"Exported {os.path.basename(out_path)} to Exports/"}
 
 
 @router.post("/{name}/open-in-gimp-direct")
@@ -551,8 +661,8 @@ async def open_in_gimp_direct(name: str, request: OpenInAppRequest):
         raise HTTPException(status_code=404, detail=f"File not found: {filepath}")
 
     try:
-        gimp_exe = os.path.expanduser(r"~\AppData\Local\Microsoft\WindowsApps\gimp-3.exe")
-        subprocess.Popen([gimp_exe, filepath])
+        gimp_cmd = find_gimp()
+        subprocess.Popen(gimp_cmd + [filepath])
         return {"success": True, "message": f"Opening in GIMP: {os.path.basename(filepath)}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open GIMP: {str(e)}")
@@ -603,8 +713,8 @@ async def rebuild_tiff_for_gimp(name: str, request: OpenInAppRequest):
 
     # Open in GIMP
     try:
-        gimp_exe = os.path.expanduser(r"~\AppData\Local\Microsoft\WindowsApps\gimp-3.exe")
-        subprocess.Popen([gimp_exe, new_tif])
+        gimp_cmd = find_gimp()
+        subprocess.Popen(gimp_cmd + [new_tif])
         return {"success": True, "message": f"Rebuilt and opening in GIMP: {os.path.basename(new_tif)}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open GIMP: {str(e)}")
