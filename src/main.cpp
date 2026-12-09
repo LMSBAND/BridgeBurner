@@ -14,6 +14,11 @@ int main(int argc, char **argv)
             return 0;
         }
     }
+#ifdef Q_OS_MAC
+    // Started from the Finder, a program is given a bare PATH: add where Homebrew
+    // and MacPorts put ffmpeg, darktable and GIMP.
+    qputenv("PATH", qgetenv("PATH") + ":/opt/homebrew/bin:/usr/local/bin:/opt/local/bin");
+#endif
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QApplication app(argc, argv);

@@ -165,6 +165,10 @@ bool startDetached(const QStringList &command)
 
 QStringList findDarktableCli()
 {
+#ifdef Q_OS_MAC
+    if (QFileInfo::exists("/Applications/darktable.app/Contents/MacOS/darktable-cli"))
+        return {"/Applications/darktable.app/Contents/MacOS/darktable-cli"};
+#endif
 #ifdef Q_OS_WIN
     return ifThere("C:/Program Files/darktable/bin/darktable-cli.exe");
 #else
@@ -174,6 +178,10 @@ QStringList findDarktableCli()
 
 QStringList findDarktable()
 {
+#ifdef Q_OS_MAC
+    if (QFileInfo::exists("/Applications/darktable.app/Contents/MacOS/darktable"))
+        return {"/Applications/darktable.app/Contents/MacOS/darktable"};
+#endif
 #ifdef Q_OS_WIN
     return ifThere("C:/Program Files/darktable/bin/darktable.exe");
 #else
@@ -183,6 +191,10 @@ QStringList findDarktable()
 
 QStringList findGimp()
 {
+#ifdef Q_OS_MAC
+    if (QFileInfo::exists("/Applications/GIMP.app/Contents/MacOS/gimp"))
+        return {"/Applications/GIMP.app/Contents/MacOS/gimp"};
+#endif
 #ifdef Q_OS_WIN
     // GIMP 3 from the Microsoft Store is started by its alias (which a look at
     // the disk does not always find: it is tried even if it does not seem to be there).
