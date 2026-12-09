@@ -118,7 +118,7 @@ NOTES
     if [ -n "$NOTARIZED" ]; then
         echo '**Mac (Apple silicon, macOS 15 or newer):** `BridgeBurner-arm64.dmg`. Open it and drag Bridge Burner to Applications.'
     else
-        echo '**Mac (Apple silicon, macOS 15 or newer):** `BridgeBurner-arm64.dmg`. Open it and drag Bridge Burner to Applications. It is not signed with an Apple developer certificate, so the first start is refused: System Settings > Privacy & Security > "Open Anyway".'
+        echo '**Mac (Apple silicon, macOS 15 or newer):** `BridgeBurner-arm64.dmg`. Open it and drag Bridge Burner to Applications. It is not notarized by Apple, so the first start is refused: System Settings > Privacy & Security > "Open Anyway".'
     fi
     printf '\nNew in this version:\n'
 
