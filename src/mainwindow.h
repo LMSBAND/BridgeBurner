@@ -1,0 +1,172 @@
+// The window: Projects (the library's projects as cards), a project's photos
+// as a grid with the lightbox over it, Import, Settings.
+#pragma once
+
+#include "project.h"
+
+#include <QAbstractListModel>
+#include <QCache>
+#include <QListView>
+#include <QMainWindow>
+#include <QPixmap>
+#include <QSet>
+
+class QButtonGroup;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
+class QScrollArea;
+class QStackedWidget;
+
+namespace bb {
+
+class FlowLayout;
+class ImportPage;
+class Lightbox;
+class Loader;
+class Toaster;
+
+// ---- the library's projects ----------------------------------------------------------
+class ProjectsPage : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit ProjectsPage(Toaster *toaster, QWidget *parent = nullptr);
+    void reload();
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+signals:
+    void opened(const QString &path);
+
+private:
+    void remove(const QString &name, const QString &path);
+    Toaster *m_toaster;
+    QLabel *m_library, *m_empty;
+    QWidget *m_cards;
+    FlowLayout *m_flow;
+};
+
+// ---- a project's photos ----------------------------------------------------------------
+class FileModel : public QAbstractListModel
+{
+    Q_OBJECT
+public:
+    explicit FileModel(Loader *loader, QObject *parent = nullptr);
+    void setProject(const QString &path);                   // (its thumbnails are another project's no longer)
+    void setFiles(const QVector<FileInfo> &files);
+    const QVector<FileInfo> &files() const { return m_files; }
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override { return parent.isValid() ? 0 : m_files.size(); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    const QPixmap *pixmap(int row);                         // null: not read yet (it is asked for)
+    void stale(const QString &file);                        // its thumbnail is of an earlier edit
+
+private:
+    Loader *m_loader;
+    QString m_project;
+    QVector<FileInfo> m_files;
+    QCache<QString, QPixmap> m_pixmaps;
+    QSet<QString> m_waiting;
+};
+
+class FileGrid : public QListView
+{
+    Q_OBJECT
+public:
+    explicit FileGrid(QWidget *parent = nullptr);
+    static QRect cullButton(const QRect &cell);
+    static QRect keepButton(const QRect &cell);
+
+signals:
+    void opened(int row);
+    void cullClicked(int row);
+    void keepClicked(int row);
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+};
+
+class DetailPage : public QWidget
+{
+    Q_OBJECT
+public:
+    DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWidget *parent = nullptr);
+    bool open(const QString &path);
+    bool isOpen() const { return m_project.isOpen(); }
+    void refresh();         // from the folder again: files may have been edited elsewhere
+    void setFilter(const QString &filter);
+
+signals:
+    void back();
+
+private:
+    void show();            // the files the filter lets through, and the numbers
+    void mark(int row, bool culled);
+    void deleteCulled();
+    Loader *m_loader;
+    Toaster *m_toaster;
+    Lightbox *m_lightbox;
+    Project m_project;
+    QString m_filter = "all";
+    FileModel *m_model;
+    FileGrid *m_grid;
+    QLabel *m_name, *m_total, *m_culled, *m_kept, *m_empty;
+    QWidget *m_notesPanel;
+    QPlainTextEdit *m_notes;
+    QButtonGroup *m_tabs;
+    QPushButton *m_exportsTab;
+};
+
+// ---- settings ----------------------------------------------------------------------------
+class SettingsPage : public QWidget
+{
+    Q_OBJECT
+public:
+    SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent = nullptr);
+    void reload();
+
+signals:
+    void libraryChanged();
+    void updatesAsked();
+
+private:
+    Loader *m_loader;
+    Toaster *m_toaster;
+    QLineEdit *m_library;
+    QLabel *m_ffmpeg;
+};
+
+// ---- the window --------------------------------------------------------------------------
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    void showView(const QString &view);         // "projects", "detail", "import", "settings"
+    void openProject(const QString &path);
+    void showHelp();
+    void showNotice();
+    void checkForUpdates();
+    DetailPage *detail() const { return m_detail; }
+    Lightbox *lightbox() const { return m_lightbox; }
+    ImportPage *importPage() const { return m_import; }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
+
+private:
+    Loader *m_loader;
+    Toaster *m_toaster;
+    QStackedWidget *m_stack;
+    ProjectsPage *m_projects;
+    DetailPage *m_detail;
+    ImportPage *m_import;
+    SettingsPage *m_settings;
+    Lightbox *m_lightbox;
+    QPushButton *m_navProjects, *m_navImport, *m_navSettings;
+};
+
+}  // namespace bb

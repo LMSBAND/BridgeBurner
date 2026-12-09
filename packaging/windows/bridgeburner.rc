@@ -1,0 +1,3 @@
+// The icon Windows shows for bridgeburner.exe. bridgeburner.ico is
+// data/icon-512.png at 16 to 256 pixels (ImageMagick's convert).
+IDI_ICON1 ICON "bridgeburner.ico"

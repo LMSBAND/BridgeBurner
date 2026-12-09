@@ -1,0 +1,7 @@
+<RCC>
+  <qresource prefix="/">
+    <file>shakebot.gif</file>
+    <file>icon.svg</file>
+    <file>icon-512.png</file>
+  </qresource>
+</RCC>

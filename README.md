@@ -64,6 +64,23 @@ Setup creates the virtualenv, installs dependencies, checks for ffmpeg/darktable
 - Launch from the app menu, or run `bridgeburner` - starts the server in the background and opens an app window
 - Or run `./run.sh` to run the server in a terminal and open your browser
 
+### Native app (version 3)
+
+Bridge Burner 3 is a C++/Qt rewrite of the same app: one program, no Python, no browser. It opens the same projects.
+Downloads for Windows and Linux are on the [releases page](https://github.com/bleavelle/BridgeBurner/releases/latest);
+Settings > Check for Updates fetches newer ones from inside it.
+
+To build it yourself:
+
+```bash
+cmake -S . -B build && cmake --build build -j     # needs Qt 5.14+ (qtbase5-dev) and CMake
+build/bridgeburner
+```
+
+Without the Qt headers, `packaging/local.sh` builds it in Docker and puts it in `~/.local/bin` as `bridgeburner-qt`;
+`packaging/local.sh test` runs its tests. RAW files are shown by the JPEG the camera put inside them, so no RAW
+library is needed; darktable, GIMP and ffmpeg are used as before. The Python version below still works.
+
 ### macOS
 
 ```bash

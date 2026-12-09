@@ -1,0 +1,92 @@
+// What the windows are made with: the look (the 90s, as the web one had it),
+// a layout that wraps, messages that come up in a corner and go away, and the
+// worker that reads pictures without holding the window up.
+#pragma once
+
+#include <QHash>
+#include <QImage>
+#include <QLayout>
+#include <QObject>
+#include <QSet>
+#include <QStyle>
+#include <QThreadPool>
+#include <QVector>
+
+#include <functional>
+
+class QLabel;
+class QPushButton;
+
+namespace bb {
+
+namespace colour {
+extern const char *const teal, *const cyan, *const magenta, *const yellow, *const lime, *const silver, *const gray, *const black, *const white;
+extern const char *const bg, *const bgSecondary, *const card, *const danger;
+}
+QString theme();        // the style sheet the window wears
+QPushButton *button(const QString &text, const char *kind = nullptr);       // kind: "primary", "danger", "success", "nav", "tab", "link"
+
+// Lays its widgets out left to right, and on to the next row when one is full.
+class FlowLayout : public QLayout
+{
+public:
+    explicit FlowLayout(QWidget *parent = nullptr, int margin = 0, int spacing = 12);
+    ~FlowLayout() override;
+    void addItem(QLayoutItem *item) override { m_items.append(item); }
+    int count() const override { return m_items.size(); }
+    QLayoutItem *itemAt(int index) const override { return m_items.value(index); }
+    QLayoutItem *takeAt(int index) override { return index >= 0 && index < m_items.size() ? m_items.takeAt(index) : nullptr; }
+    Qt::Orientations expandingDirections() const override { return {}; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
+    void setGeometry(const QRect &rect) override;
+    QSize sizeHint() const override { return minimumSize(); }
+    QSize minimumSize() const override;
+    void clear();       // and delete the widgets
+
+private:
+    int arrange(const QRect &rect, bool apply) const;
+    QVector<QLayoutItem *> m_items;
+};
+
+// Messages in the window's bottom right corner, each for three seconds.
+class Toaster : public QObject
+{
+    Q_OBJECT
+public:
+    explicit Toaster(QWidget *window);
+    void show(const QString &message, const QString &kind = "info");        // kind: info, success, error, warning
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void place();
+    QWidget *m_window;
+    QVector<QLabel *> m_toasts;
+};
+
+// Work done off the window's thread: pictures read and made, and anything else that takes a while.
+class Loader : public QObject
+{
+    Q_OBJECT
+public:
+    explicit Loader(QObject *parent = nullptr);
+    ~Loader() override;
+    // A file's thumbnail (made if the project has none yet): thumbnailReady says when.
+    void thumbnail(const QString &file, const QString &projectPath);
+    // ...made and kept in the project, for later: nothing is said. These wait for the ones that are asked for.
+    void prepare(const QString &file, const QString &projectPath);
+    void sample(const QString &file);                               // a small picture of a file that is in no project: sampleReady
+    void preview(const QString &file, const QString &projectPath, int bound, int serial);   // what the lightbox shows: previewReady
+    // work, off the window's thread; then, back on it, when the work is done (if `owner` is still there).
+    void run(QObject *owner, std::function<void()> work, std::function<void()> then);
+
+signals:
+    void thumbnailReady(const QString &file, const QImage &image);
+    void sampleReady(const QString &file, const QImage &image);
+    void previewReady(const QString &file, const QImage &image, int serial);
+
+private:
+    QThreadPool m_pool, m_urgent;
+};
+
+}  // namespace bb

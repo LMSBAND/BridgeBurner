@@ -1,0 +1,998 @@
+#include "mainwindow.h"
+
+#include "apps.h"
+#include "images.h"
+#include "importpage.h"
+#include "lightbox.h"
+#include "updater.h"
+#include "widgets.h"
+
+#include <QButtonGroup>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDir>
+#include <QEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QMovie>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QStackedWidget>
+#include <QStyledItemDelegate>
+#include <QTextBrowser>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QVariant>
+
+namespace bb {
+
+namespace {
+
+const char *kSite = "https://lmsband.github.io/LMS/";
+const int kCellW = 212, kCellH = 204;
+
+QLabel *label(const QString &text, const char *role = nullptr)
+{
+    auto *l = new QLabel(text);
+    if (role)
+        l->setProperty("role", QString::fromLatin1(role));
+    return l;
+}
+
+QWidget *toolbar(QHBoxLayout **row)
+{
+    auto *bar = new QWidget;
+    bar->setObjectName("toolbar");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    *row = new QHBoxLayout(bar);
+    (*row)->setContentsMargins(20, 12, 20, 12);
+    (*row)->setSpacing(14);
+    return bar;
+}
+
+// A photo in the grid: its thumbnail on a card, its name under it, what was done to it in the corners.
+class FileDelegate : public QStyledItemDelegate
+{
+public:
+    explicit FileDelegate(FileModel *model, QObject *parent = nullptr) : QStyledItemDelegate(parent), m_model(model) {}
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return QSize(kCellW, kCellH); }
+
+    static void badge(QPainter *p, QRect *at, const QString &text, const char *fill, const char *ink, bool fromRight = false)
+    {
+        QFont small = p->font();
+        small.setPixelSize(11);
+        small.setBold(true);
+        p->setFont(small);
+        const int w = p->fontMetrics().horizontalAdvance(text) + 10;
+        const QRect r = fromRight ? QRect(at->right() - w + 1, at->y(), w, 18) : QRect(at->x(), at->y(), w, 18);
+        p->fillRect(r, QColor(fill));
+        p->setPen(QColor(ink));
+        p->drawText(r, Qt::AlignCenter, text);
+        if (fromRight)
+            at->setRight(r.left() - 4);
+        else
+            at->setLeft(r.right() + 4);
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (index.row() >= m_model->files().size())
+            return;
+        const FileInfo &f = m_model->files()[index.row()];
+        const QRect cell = option.rect.adjusted(4, 4, -4, -4);
+        const bool hover = option.state & QStyle::State_MouseOver;
+        p->save();
+        p->setRenderHint(QPainter::SmoothPixmapTransform);
+        p->fillRect(cell, QColor(colour::card));
+        p->setPen(QPen(QColor(f.culled ? colour::danger : f.kept ? colour::lime : hover ? colour::cyan : colour::teal), 3));
+        p->drawRect(cell.adjusted(1, 1, -2, -2));
+
+        const QRect picture(cell.x() + 10, cell.y() + 10, cell.width() - 20, cell.height() - 46);
+        if (f.canThumbnail) {
+            const QPixmap *pm = m_model->pixmap(index.row());
+            if (pm && !pm->isNull()) {
+                const QSize size = (pm->size() / pm->devicePixelRatio()).scaled(picture.size(), Qt::KeepAspectRatio);
+                p->setOpacity(f.culled ? 0.35 : 1.0);
+                p->drawPixmap(QRect(picture.center() - QPoint(size.width() / 2, size.height() / 2), size), *pm);
+                p->setOpacity(1.0);
+            } else {
+                p->setPen(QColor(colour::gray));
+                p->drawText(picture, Qt::AlignCenter, pm ? QStringLiteral("?") : QStringLiteral("..."));
+            }
+        } else {
+            QFont big = option.font;
+            big.setPixelSize(44);
+            p->setFont(big);
+            p->setPen(QColor(colour::silver));
+            p->drawText(picture, Qt::AlignCenter, QString::fromUtf8(f.type == FileType::Video ? "\xF0\x9F\x8E\xAC" : "\xF0\x9F\x93\x84"));
+        }
+
+        QFont small = option.font;
+        small.setPixelSize(12);
+        p->setFont(small);
+        p->setPen(QColor(colour::silver));
+        const QRect nameRect(cell.x() + 10, cell.bottom() - 30, cell.width() - 20, 22);
+        p->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, p->fontMetrics().elidedText(f.shown(), Qt::ElideMiddle, nameRect.width()));
+
+        QRect edits(cell.x() + 8, cell.y() + 8, cell.width() - 16, 18);
+        if (f.hasXcf)
+            badge(p, &edits, "XCF", colour::magenta, colour::white);
+        if (f.hasTif)
+            badge(p, &edits, "TIF", colour::yellow, colour::black);
+        if (f.hasDarktable)
+            badge(p, &edits, "DT", colour::cyan, colour::black);
+        QRect state(cell.x() + 8, picture.bottom() - 18, cell.width() - 16, 18);
+        if (f.culled)
+            badge(p, &state, "CULLED", colour::danger, colour::white, true);
+        else if (f.kept)
+            badge(p, &state, "KEPT", colour::lime, colour::black, true);
+
+        if (hover && !f.isExport) {
+            QFont mark = option.font;
+            mark.setPixelSize(16);
+            mark.setBold(true);
+            p->setFont(mark);
+            const QRect cull = FileGrid::cullButton(option.rect), keep = FileGrid::keepButton(option.rect);
+            p->fillRect(cull, QColor(colour::danger));
+            p->fillRect(keep, QColor("#00a000"));
+            p->setPen(Qt::white);
+            p->drawText(cull, Qt::AlignCenter, QString::fromUtf8("\xE2\x9C\x95"));
+            p->drawText(keep, Qt::AlignCenter, QString::fromUtf8("\xE2\x9C\x93"));
+        }
+        p->restore();
+    }
+
+private:
+    FileModel *m_model;
+};
+
+}  // namespace
+
+// ---- ProjectsPage ---------------------------------------------------------------------
+
+ProjectsPage::ProjectsPage(Toaster *toaster, QWidget *parent) : QWidget(parent), m_toaster(toaster)
+{
+    auto *box = new QVBoxLayout(this);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(0);
+    QHBoxLayout *row;
+    box->addWidget(toolbar(&row));
+    row->addWidget(label(tr("Select a Project"), "h2"));
+    row->addStretch();
+    m_library = label(QString(), "help");
+    row->addWidget(m_library);
+
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    m_cards = new QWidget;
+    m_flow = new FlowLayout(m_cards, 20, 16);
+    scroll->setWidget(m_cards);
+    box->addWidget(scroll, 1);
+    m_empty = label(QString(), "stat");
+    m_empty->setAlignment(Qt::AlignCenter);
+    m_empty->setWordWrap(true);
+    box->addWidget(m_empty, 1);
+    m_empty->hide();
+}
+
+void ProjectsPage::reload()
+{
+    const QString library = libraryPath();
+    m_library->setText(QDir::toNativeSeparators(library));
+    m_flow->clear();
+    const bool there = QFileInfo(library).isDir();
+    const QVector<ProjectSummary> projects = there ? Project::list(library) : QVector<ProjectSummary>();
+    for (const ProjectSummary &project : projects) {
+        auto *card = new QFrame;
+        card->setProperty("role", "card");
+        card->setProperty("path", project.path);
+        card->setFixedSize(290, 132);
+        card->setCursor(Qt::PointingHandCursor);
+        card->setAttribute(Qt::WA_Hover);
+        card->installEventFilter(this);
+        auto *box = new QVBoxLayout(card);
+        box->setContentsMargins(14, 10, 10, 10);
+        box->setSpacing(6);
+        auto *top = new QHBoxLayout;
+        QLabel *title = label(project.name, "title");
+        title->setToolTip(project.name);
+        top->addWidget(title, 1);
+        QPushButton *x = button(QString::fromUtf8("\xC3\x97"), "x");
+        x->setFixedSize(24, 24);
+        x->setToolTip(tr("Delete project"));
+        const QString name = project.name, path = project.path;
+        connect(x, &QPushButton::clicked, this, [this, name, path] { remove(name, path); });
+        top->addWidget(x, 0, Qt::AlignTop);
+        box->addLayout(top);
+        auto *stats = new QHBoxLayout;
+        stats->addWidget(label(tr("%n files", nullptr, project.totalFiles), "stat"));
+        stats->addWidget(label(tr("%1 culled").arg(project.culledCount), "bad"));
+        stats->addStretch();
+        box->addLayout(stats);
+        QLabel *notes = label(project.notes.simplified(), "help");
+        notes->setWordWrap(true);
+        notes->setMaximumHeight(34);
+        box->addWidget(notes);
+        box->addStretch();
+        m_flow->addWidget(card);
+    }
+    m_empty->setText(!there ? tr("The library folder is not there:\n%1\n\nIs its drive plugged in? Settings says where the library is.").arg(QDir::toNativeSeparators(library))
+                            : tr("No projects found\n\nImport makes one."));
+    m_empty->setVisible(projects.isEmpty());
+    m_cards->parentWidget()->parentWidget()->setVisible(!projects.isEmpty());
+}
+
+bool ProjectsPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonRelease && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+        const QString path = watched->property("path").toString();
+        if (!path.isEmpty()) {
+            emit opened(path);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void ProjectsPage::remove(const QString &name, const QString &path)
+{
+    if (QMessageBox::question(this, tr("Delete project"),
+                              tr("Are you sure you want to delete the entire project \"%1\"?\n\nThis will permanently delete all files and cannot be undone!").arg(name))
+        != QMessageBox::Yes)
+        return;
+    if (QMessageBox::warning(this, tr("Delete project"), tr("FINAL WARNING: OK deletes \"%1\" and all its contents.").arg(name),
+                             QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel)
+        != QMessageBox::Ok)
+        return;
+    QString error;
+    if (Project::remove(path, &error))
+        m_toaster->show(tr("Project \"%1\" deleted").arg(name), "success");
+    else
+        m_toaster->show(tr("Failed to delete project: %1").arg(error), "error");
+    reload();
+}
+
+// ---- FileModel, FileGrid -----------------------------------------------------------------
+
+FileModel::FileModel(Loader *loader, QObject *parent) : QAbstractListModel(parent), m_loader(loader), m_pixmaps(900)
+{
+    connect(loader, &Loader::thumbnailReady, this, [this](const QString &file, const QImage &image) {
+        if (!m_waiting.remove(file))
+            return;         // (of a project that was left meanwhile)
+        // Kept at the size it is shown at, so a large project's worth of them fits in memory.
+        QPixmap pixmap;
+        const QSize most = QSize(kCellW - 28, kCellH - 54) * 2;
+        if (!image.isNull())
+            pixmap = QPixmap::fromImage(image.width() > most.width() || image.height() > most.height()
+                                            ? image.scaled(most, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image);
+        m_pixmaps.insert(file, new QPixmap(pixmap));
+        for (int row = 0; row < m_files.size(); ++row) {
+            if (m_files[row].filepath == file) {
+                emit dataChanged(index(row), index(row));
+                break;
+            }
+        }
+    });
+}
+
+void FileModel::setProject(const QString &path)
+{
+    if (path == m_project)
+        return;
+    m_project = path;
+    m_pixmaps.clear();
+    m_waiting.clear();
+}
+
+void FileModel::setFiles(const QVector<FileInfo> &files)
+{
+    bool same = files.size() == m_files.size();
+    for (int i = 0; same && i < files.size(); ++i)
+        same = files[i].filepath == m_files[i].filepath;
+    if (same) {         // the same photos, marked differently: the grid stays where it is
+        m_files = files;
+        if (!files.isEmpty())
+            emit dataChanged(index(0), index(files.size() - 1));
+        return;
+    }
+    beginResetModel();
+    m_files = files;
+    endResetModel();
+}
+
+QVariant FileModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_files.size())
+        return QVariant();
+    const FileInfo &f = m_files[index.row()];
+    if (role == Qt::DisplayRole)
+        return f.shown();
+    if (role == Qt::ToolTipRole)
+        return QStringLiteral("%1\n%2").arg(f.shown(), formatSize(f.size));
+    return QVariant();
+}
+
+const QPixmap *FileModel::pixmap(int row)
+{
+    const QString &file = m_files[row].filepath;
+    if (const QPixmap *had = m_pixmaps.object(file))
+        return had;
+    if (!m_waiting.contains(file)) {
+        m_waiting.insert(file);
+        m_loader->thumbnail(file, m_project);
+    }
+    return nullptr;
+}
+
+void FileModel::stale(const QString &file)
+{
+    m_pixmaps.remove(file);
+    for (int row = 0; row < m_files.size(); ++row) {
+        if (m_files[row].filepath == file)
+            emit dataChanged(index(row), index(row));
+    }
+}
+
+FileGrid::FileGrid(QWidget *parent) : QListView(parent)
+{
+    setViewMode(QListView::IconMode);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::NoSelection);
+    setEditTriggers(QAbstractItemView::NoEditTriggers);
+    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setSpacing(4);
+    setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover);
+    viewport()->setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::NoFocus);
+}
+
+QRect FileGrid::cullButton(const QRect &cell)
+{
+    return QRect(cell.right() - 68, cell.y() + 12, 28, 26);
+}
+
+QRect FileGrid::keepButton(const QRect &cell)
+{
+    return QRect(cell.right() - 38, cell.y() + 12, 28, 26);
+}
+
+void FileGrid::mouseReleaseEvent(QMouseEvent *event)
+{
+    const QModelIndex index = indexAt(event->pos());
+    if (event->button() != Qt::LeftButton || !index.isValid())
+        return;
+    const QRect cell = visualRect(index);
+    if (cullButton(cell).contains(event->pos()))
+        emit cullClicked(index.row());
+    else if (keepButton(cell).contains(event->pos()))
+        emit keepClicked(index.row());
+    else
+        emit opened(index.row());
+}
+
+void FileGrid::mouseMoveEvent(QMouseEvent *event)
+{
+    QListView::mouseMoveEvent(event);
+    viewport()->update();
+}
+
+void FileGrid::leaveEvent(QEvent *event)
+{
+    QListView::leaveEvent(event);
+    viewport()->update();
+}
+
+// ---- DetailPage ----------------------------------------------------------------------------
+
+DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWidget *parent)
+    : QWidget(parent), m_loader(loader), m_toaster(toaster), m_lightbox(lightbox)
+{
+    auto *box = new QVBoxLayout(this);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(0);
+    QHBoxLayout *row;
+    box->addWidget(toolbar(&row));
+    QPushButton *back = button(QString::fromUtf8("\xE2\x86\x90 Back"));
+    connect(back, &QPushButton::clicked, this, &DetailPage::back);
+    row->addWidget(back);
+    m_name = label(QString(), "h2");
+    row->addWidget(m_name);
+    row->addStretch();
+    m_total = label(QString(), "stat");
+    m_culled = label(QString(), "bad");
+    m_kept = label(QString(), "good");
+    for (QLabel *l : {m_total, m_culled, m_kept})
+        row->addWidget(l);
+    QPushButton *notes = button(tr("Notes"));
+    QPushButton *deleteCulled = button(tr("Delete Culled"), "danger");
+    row->addWidget(notes);
+    row->addWidget(deleteCulled);
+    connect(deleteCulled, &QPushButton::clicked, this, &DetailPage::deleteCulled);
+
+    // the project's notes, put away until asked for
+    m_notesPanel = new QWidget;
+    m_notesPanel->setObjectName("notes");
+    m_notesPanel->setAttribute(Qt::WA_StyledBackground);
+    auto *notesBox = new QVBoxLayout(m_notesPanel);
+    notesBox->setContentsMargins(20, 10, 20, 12);
+    auto *notesHead = new QHBoxLayout;
+    notesHead->addWidget(label(tr("Project Notes"), "h3"));
+    notesHead->addStretch();
+    QPushButton *closeNotes = button(QString::fromUtf8("\xC3\x97"), "x");
+    closeNotes->setFixedSize(24, 24);
+    notesHead->addWidget(closeNotes);
+    notesBox->addLayout(notesHead);
+    m_notes = new QPlainTextEdit;
+    m_notes->setPlaceholderText(tr("Add notes about this project..."));
+    m_notes->setFixedHeight(92);
+    notesBox->addWidget(m_notes);
+    QPushButton *saveNotes = button(tr("Save Notes"), "primary");
+    notesBox->addWidget(saveNotes, 0, Qt::AlignLeft);
+    box->addWidget(m_notesPanel);
+    m_notesPanel->hide();
+    connect(notes, &QPushButton::clicked, this, [this] { m_notesPanel->setVisible(!m_notesPanel->isVisible()); });
+    connect(closeNotes, &QPushButton::clicked, m_notesPanel, &QWidget::hide);
+    connect(saveNotes, &QPushButton::clicked, this, [this] {
+        if (m_project.setNotes(m_notes->toPlainText()))
+            m_toaster->show(tr("Notes saved!"), "success");
+        else
+            m_toaster->show(tr("Failed to save notes"), "error");
+    });
+
+    auto *filters = new QWidget;
+    filters->setObjectName("filters");
+    filters->setAttribute(Qt::WA_StyledBackground);
+    auto *tabs = new QHBoxLayout(filters);
+    tabs->setContentsMargins(20, 8, 20, 8);
+    tabs->setSpacing(8);
+    m_tabs = new QButtonGroup(this);
+    m_tabs->setExclusive(true);
+    m_exportsTab = nullptr;
+    const QVector<QPair<QString, QString>> names = {{"all", tr("All")}, {"unassigned", tr("Unassigned")}, {"kept", tr("Kept")}, {"culled", tr("Culled")},
+                                                    {"image", tr("Images")}, {"raw", tr("RAW")}, {"video", tr("Video")}, {"exports", tr("Exports")}};
+    for (const auto &name : names) {
+        QPushButton *tab = button(name.second, "tab");
+        tab->setCheckable(true);
+        tab->setProperty("filter", name.first);
+        m_tabs->addButton(tab);
+        tabs->addWidget(tab);
+        connect(tab, &QPushButton::clicked, this, [this, tab] { setFilter(tab->property("filter").toString()); });
+        if (name.first == "exports")
+            m_exportsTab = tab;
+    }
+    tabs->addStretch();
+    box->addWidget(filters);
+
+    m_model = new FileModel(loader, this);
+    m_grid = new FileGrid;
+    m_grid->setModel(m_model);
+    m_grid->setItemDelegate(new FileDelegate(m_model, m_grid));
+    box->addWidget(m_grid, 1);
+    m_empty = label(tr("No files match the current filter"), "stat");
+    m_empty->setAlignment(Qt::AlignCenter);
+    box->addWidget(m_empty, 1);
+    connect(m_grid, &FileGrid::opened, this, [this](int row) { m_lightbox->open(&m_project, m_model->files(), row); });
+    connect(m_grid, &FileGrid::cullClicked, this, [this](int row) { mark(row, true); });
+    connect(m_grid, &FileGrid::keepClicked, this, [this](int row) { mark(row, false); });
+
+    connect(m_lightbox, &Lightbox::changed, this, [this] {
+        // (the grid is behind the lightbox, and is shown again as the filter has it when that closes)
+        m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));
+        m_kept->setText(tr("%1 kept").arg(m_project.keptCount()));
+    });
+    connect(m_lightbox, &Lightbox::exported, this, [this] {
+        m_project.load();
+        if (m_lightbox->isOpen())
+            m_exportsTab->setText(m_project.exports.isEmpty() ? tr("Exports") : tr("Exports (%1)").arg(m_project.exports.size()));
+        else
+            show();
+    });
+    connect(m_lightbox, &Lightbox::closed, this, [this] {
+        m_project.load();
+        show();
+    });
+}
+
+bool DetailPage::open(const QString &path)
+{
+    Project project(path);
+    if (!project.load())
+        return false;
+    m_project = project;
+    m_model->setProject(path);
+    m_name->setText(m_project.name());
+    m_notes->setPlainText(m_project.notes());
+    m_notesPanel->hide();
+    // Whatever has no thumbnail yet gets one now, behind what the grid asks for.
+    for (const FileInfo &f : m_project.files) {
+        if (f.canThumbnail)
+            m_loader->prepare(f.filepath, path);
+    }
+    setFilter("all");
+    return true;
+}
+
+void DetailPage::refresh()
+{
+    if (!m_project.isOpen())
+        return;
+    QHash<QString, bool> edited;
+    for (const FileInfo &f : m_project.files)
+        edited.insert(f.filepath, f.hasDarktable);
+    const QString path = m_project.path();
+    if (!m_project.load()) {
+        emit back();        // it is gone
+        return;
+    }
+    for (const FileInfo &f : m_project.files) {
+        // darktable changed what it looks like: its thumbnail is another one now
+        if (f.hasDarktable || edited.value(f.filepath)) {
+            if (!QFileInfo::exists(thumbnailFile(f.filepath, path)))
+                m_model->stale(f.filepath);
+        }
+    }
+    show();
+}
+
+void DetailPage::setFilter(const QString &filter)
+{
+    m_filter = filter;
+    for (QAbstractButton *tab : m_tabs->buttons())
+        tab->setChecked(tab->property("filter").toString() == filter);
+    show();
+}
+
+void DetailPage::show()
+{
+    QVector<FileInfo> files;
+    if (m_filter == "exports") {
+        files = m_project.exports;
+    } else {
+        for (const FileInfo &f : m_project.files) {
+            const bool in = m_filter == "all" || (m_filter == "unassigned" && !f.culled && !f.kept) || (m_filter == "kept" && f.kept)
+                            || (m_filter == "culled" && f.culled) || typeName(f.type) == m_filter;
+            if (in)
+                files.append(f);
+        }
+    }
+    m_model->setFiles(files);
+    m_grid->setVisible(!files.isEmpty());
+    m_empty->setVisible(files.isEmpty());
+    m_total->setText(tr("%n files", nullptr, m_project.files.size()));
+    m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));
+    m_kept->setText(tr("%1 kept").arg(m_project.keptCount()));
+    m_exportsTab->setText(m_project.exports.isEmpty() ? tr("Exports") : tr("Exports (%1)").arg(m_project.exports.size()));
+}
+
+void DetailPage::mark(int row, bool culled)
+{
+    if (row < 0 || row >= m_model->files().size() || m_model->files()[row].isExport)
+        return;
+    const QString filename = m_model->files()[row].filename;
+    if (culled ? m_project.cull(filename) : m_project.keep(filename))
+        m_toaster->show(culled ? tr("Marked as culled") : tr("Marked as kept"), culled ? "error" : "success");
+    else
+        m_toaster->show(tr("Failed to update file"), "error");
+    show();
+}
+
+void DetailPage::deleteCulled()
+{
+    const int count = m_project.culledCount();
+    if (count == 0) {
+        m_toaster->show(tr("No culled files to delete"), "info");
+        return;
+    }
+    if (QMessageBox::question(this, tr("Delete Culled"),
+                              tr("Are you sure you want to permanently delete %n culled files? This cannot be undone!", nullptr, count))
+        != QMessageBox::Yes)
+        return;
+    const Project::Deleted gone = m_project.deleteCulled();
+    if (gone.errors.isEmpty())
+        m_toaster->show(tr("Deleted %n files", nullptr, gone.deleted.size()), "success");
+    else
+        m_toaster->show(tr("Deleted %1, %2 could not be: %3").arg(gone.deleted.size()).arg(gone.errors.size()).arg(gone.errors.first()), "error");
+    show();
+}
+
+// ---- SettingsPage ---------------------------------------------------------------------------
+
+SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(parent), m_loader(loader), m_toaster(toaster)
+{
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    QHBoxLayout *row;
+    outer->addWidget(toolbar(&row));
+    row->addWidget(label(tr("Settings"), "h2"));
+    row->addStretch();
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    auto *inner = new QWidget;
+    auto *box = new QVBoxLayout(inner);
+    box->setContentsMargins(24, 20, 24, 20);
+    box->setSpacing(8);
+    scroll->setWidget(inner);
+    outer->addWidget(scroll, 1);
+
+    box->addWidget(label(tr("Library Location"), "h3"));
+    auto *line = new QHBoxLayout;
+    m_library = new QLineEdit;
+    m_library->setMaximumWidth(620);
+    line->addWidget(m_library);
+    QPushButton *browse = button(tr("Browse"));
+    line->addWidget(browse);
+    line->addStretch();
+    box->addLayout(line);
+    QPushButton *save = button(tr("Save"), "primary");
+    box->addWidget(save, 0, Qt::AlignLeft);
+    box->addWidget(label(tr("Where your photo projects are stored"), "help"));
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getExistingDirectory(this, tr("Library Location"), m_library->text());
+        if (!path.isEmpty())
+            m_library->setText(path);
+    });
+    connect(save, &QPushButton::clicked, this, [this] {
+        const QString path = m_library->text().trimmed();
+        QString error;
+        if (path.isEmpty()) {
+            m_toaster->show(tr("Please enter a path"), "error");
+        } else if (setLibraryPath(path, &error)) {
+            m_toaster->show(tr("Library path saved!"), "success");
+            emit libraryChanged();
+        } else {
+            m_toaster->show(error, "error");
+        }
+    });
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("FFmpeg Status"), "h3"));
+    m_ffmpeg = label(tr("Checking..."), "help");
+    m_ffmpeg->setWordWrap(true);
+    box->addWidget(m_ffmpeg);
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("Keyboard Shortcuts"), "h3"));
+    QLabel *keys = label(tr("<table cellspacing='6'>"
+                            "<tr><td><b>&larr; / &rarr;</b></td><td>Navigate images</td></tr>"
+                            "<tr><td><b>X</b></td><td>Mark as culled</td></tr>"
+                            "<tr><td><b>K</b></td><td>Keep</td></tr>"
+                            "<tr><td><b>Space</b></td><td>Toggle cull</td></tr>"
+                            "<tr><td><b>Esc</b></td><td>Close lightbox</td></tr>"
+                            "<tr><td><b>G</b></td><td>Open in GIMP</td></tr>"
+                            "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
+                            "<tr><td><b>J</b></td><td>Quick JPG export</td></tr>"
+                            "<tr><td><b>P</b></td><td>Play a video</td></tr></table>"), "stat");
+    keys->setTextFormat(Qt::RichText);
+    box->addWidget(keys);
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("About"), "h3"));
+    box->addWidget(label(tr("Bridge Burner v%1").arg(BB_VERSION), "stat"));
+    box->addWidget(label(tr("The open-source photo culling tool for photographers who cancelled Adobe."), "stat"));
+    QPushButton *updates = button(tr("Check for Updates..."));
+    updates->setObjectName("updates");
+    box->addWidget(updates, 0, Qt::AlignLeft);
+    connect(updates, &QPushButton::clicked, this, &SettingsPage::updatesAsked);
+    box->addStretch();
+}
+
+void SettingsPage::reload()
+{
+    m_library->setText(QDir::toNativeSeparators(libraryPath()));
+    auto version = std::make_shared<QString>();
+    m_loader->run(this, [=] { *version = ffmpegVersion(); }, [=] {
+        m_ffmpeg->setText(version->isEmpty() ? tr("FFmpeg not found - video conversion will not work") : *version);
+    });
+}
+
+// ---- MainWindow -------------------------------------------------------------------------------
+
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
+{
+    setWindowTitle(tr("Bridge Burner - Kill Adobe Bridge!"));
+    resize(1280, 860);
+    setStyleSheet(theme());
+    auto *central = new QWidget;
+    setCentralWidget(central);
+    auto *box = new QVBoxLayout(central);
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(0);
+    m_loader = new Loader(this);
+    m_toaster = new Toaster(this);
+
+    // the header: the shakebot, the name, where to go
+    auto *header = new QWidget;
+    header->setObjectName("header");
+    header->setAttribute(Qt::WA_StyledBackground);
+    auto *head = new QHBoxLayout(header);
+    head->setContentsMargins(20, 10, 20, 10);
+    head->setSpacing(10);
+    auto *bot = new QPushButton;
+    bot->setFlat(true);
+    bot->setCursor(Qt::PointingHandCursor);
+    bot->setFocusPolicy(Qt::NoFocus);
+    bot->setToolTip(tr("LMS - lmsband.github.io/LMS"));
+    bot->setStyleSheet("background: transparent; border: none; padding: 0;");
+    bot->setFixedSize(52, 52);
+    auto *botPicture = new QLabel(bot);
+    auto *movie = new QMovie(":/shakebot.gif", QByteArray(), this);
+    movie->setScaledSize(QSize(52, 52));
+    botPicture->setMovie(movie);
+    botPicture->setAttribute(Qt::WA_TransparentForMouseEvents);
+    movie->start();
+    connect(bot, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
+    head->addWidget(bot);
+    head->addStretch(1);
+    QLabel *logo = new QLabel(QString::fromUtf8("\xF0\x9F\x94\xA5 Bridge Burner \xF0\x9F\x94\xA5"));
+    logo->setObjectName("logo");
+    head->addWidget(logo);
+    head->addStretch(1);
+    m_navProjects = button(tr("Projects"), "nav");
+    m_navImport = button(tr("Import"), "nav");
+    m_navSettings = button(tr("Settings"), "nav");
+    QPushButton *help = button(tr("Help"), "nav"), *notice = button(tr("Notice"), "nav");
+    for (QPushButton *b : {m_navProjects, m_navImport, m_navSettings}) {
+        b->setCheckable(true);
+        head->addWidget(b);
+    }
+    head->addWidget(help);
+    head->addWidget(notice);
+    box->addWidget(header);
+
+    m_stack = new QStackedWidget;
+    box->addWidget(m_stack, 1);
+    QLabel *footer = new QLabel(tr("Made for Mom with love by the B Man"));
+    footer->setObjectName("footer");
+    footer->setAlignment(Qt::AlignCenter);
+    box->addWidget(footer);
+
+    m_lightbox = new Lightbox(m_loader, m_toaster, central);
+    m_projects = new ProjectsPage(m_toaster);
+    m_detail = new DetailPage(m_loader, m_toaster, m_lightbox);
+    m_import = new ImportPage(m_loader, m_toaster);
+    m_settings = new SettingsPage(m_loader, m_toaster);
+    for (QWidget *page : QVector<QWidget *>{m_projects, m_detail, m_import, m_settings})
+        m_stack->addWidget(page);
+
+    connect(m_navProjects, &QPushButton::clicked, this, [this] { showView("projects"); });
+    connect(m_navImport, &QPushButton::clicked, this, [this] { showView("import"); });
+    connect(m_navSettings, &QPushButton::clicked, this, [this] { showView("settings"); });
+    connect(help, &QPushButton::clicked, this, &MainWindow::showHelp);
+    connect(notice, &QPushButton::clicked, this, &MainWindow::showNotice);
+    connect(m_projects, &ProjectsPage::opened, this, &MainWindow::openProject);
+    connect(m_detail, &DetailPage::back, this, [this] { showView("projects"); });
+    connect(m_settings, &SettingsPage::libraryChanged, this, [this] { m_projects->reload(); });
+    connect(m_settings, &SettingsPage::updatesAsked, this, &MainWindow::checkForUpdates);
+    connect(m_import, &ImportPage::imported, this, [this] { m_projects->reload(); });
+    showView("projects");
+}
+
+void MainWindow::showView(const QString &view)
+{
+    m_lightbox->shut();
+    m_navProjects->setChecked(view == "projects" || view == "detail");
+    m_navImport->setChecked(view == "import");
+    m_navSettings->setChecked(view == "settings");
+    if (view == "projects") {
+        m_projects->reload();
+        m_stack->setCurrentWidget(m_projects);
+    } else if (view == "detail") {
+        m_stack->setCurrentWidget(m_detail);
+    } else if (view == "import") {
+        m_import->shown();
+        m_stack->setCurrentWidget(m_import);
+    } else {
+        m_settings->reload();
+        m_stack->setCurrentWidget(m_settings);
+    }
+}
+
+void MainWindow::openProject(const QString &path)
+{
+    if (m_detail->open(path))
+        showView("detail");
+    else
+        m_toaster->show(tr("Failed to load project"), "error");
+}
+
+void MainWindow::showHelp()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Bridge Burner Help"));
+    dialog.resize(700, 640);
+    auto *box = new QVBoxLayout(&dialog);
+    auto *text = new QTextBrowser;
+    text->setOpenExternalLinks(true);
+    text->setHtml(tr(
+        "<h2 style='color:#FFFF00'>Bridge Burner Help</h2>"
+        "<h3 style='color:#FF00FF'>Quick Start</h3><ol>"
+        "<li><b>Import:</b> Click Import, select your SD card or folder, scan, and import your photos</li>"
+        "<li><b>Browse:</b> Click a project to see all your photos in a grid</li>"
+        "<li><b>Cull:</b> Click a photo to open the lightbox, press X to mark for deletion, K to keep</li>"
+        "<li><b>Delete:</b> When done culling, click \"Delete Culled\" to remove rejected photos</li></ol>"
+        "<h3 style='color:#FF00FF'>Keyboard Shortcuts (Lightbox)</h3><table cellspacing='6'>"
+        "<tr><td><b>&larr; / &rarr;</b></td><td>Previous / Next photo</td></tr>"
+        "<tr><td><b>X</b></td><td>Mark as culled (reject)</td></tr>"
+        "<tr><td><b>K</b></td><td>Keep</td></tr>"
+        "<tr><td><b>Space</b></td><td>Toggle cull status</td></tr>"
+        "<tr><td><b>G</b></td><td>Open in GIMP (RAW files go as a TIFF)</td></tr>"
+        "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
+        "<tr><td><b>J</b></td><td>Quick JPG (full-res, with darktable edits) to Exports/</td></tr>"
+        "<tr><td><b>P</b></td><td>Play a video in your video player</td></tr>"
+        "<tr><td><b>Esc</b></td><td>Close lightbox</td></tr></table>"
+        "<h3 style='color:#FF00FF'>Import Features</h3><ul>"
+        "<li><b>Date Preview:</b> Click \"Preview by Date\" to see photos grouped by date, then select which dates to import</li>"
+        "<li><b>GoPro Conversion:</b> Automatically detects GoPro files and converts to editing-friendly formats (DNxHD, ProRes)</li>"
+        "<li><b>File Renaming:</b> All files are renamed with your prefix (e.g., vacation_0001.jpg)</li>"
+        "<li><b>RAW+JPEG:</b> RAW and JPEG files are organized into separate folders</li></ul>"
+        "<h3 style='color:#FF00FF'>Open in GIMP</h3>"
+        "<p>Press G on a RAW file to convert it to TIFF and open in GIMP. Requires GIMP 3, and darktable for the RAW to TIFF conversion.</p>"
+        "<h3 style='color:#FF00FF'>Tips</h3><ul>"
+        "<li>Use the filter tabs (All, Unassigned, Kept, Culled, Images, RAW, Video, Exports) to focus your review</li>"
+        "<li>Photos edited in darktable show as edited (DT), and are shown again whenever you change the edit</li>"
+        "<li>Add notes to projects to remember what you shot</li>"
+        "<li>The library location in Settings is where all your projects are stored</li></ul>"
+        "<p>Bridge Burner v%1 | <a style='color:#00FFFF' href='https://github.com/bleavelle/BridgeBurner'>GitHub</a></p>").arg(BB_VERSION));
+    box->addWidget(text);
+    auto *foot = new QHBoxLayout;
+    QPushButton *updates = button(tr("Check for Updates..."));
+    bool check = false;
+    connect(updates, &QPushButton::clicked, &dialog, [&] {
+        check = true;
+        dialog.accept();
+    });
+    foot->addWidget(updates);
+    foot->addStretch();
+    QPushButton *close = button(tr("Close"), "primary");
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    foot->addWidget(close);
+    box->addLayout(foot);
+    dialog.exec();
+    if (check)
+        checkForUpdates();
+}
+
+// Check for Updates: ask where releases are published whether there is a newer
+// Bridge Burner, and put it in place of this one if this one can be replaced
+// (the AppImage; what the Windows installer put in). See updater.h.
+void MainWindow::checkForUpdates()
+{
+    const QString mine = QStringLiteral(BB_VERSION), title = tr("Bridge Burner");
+    QProgressDialog progress(tr("Looking for a newer Bridge Burner..."), tr("Cancel"), 0, 0, this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(500);
+    progress.setValue(0);
+    const Tick alive = [&] {
+        QCoreApplication::processEvents();
+        return !progress.wasCanceled();
+    };
+    Update update;
+    QString why;
+    const bool asked = lookForUpdate(&update, &why, alive);
+    progress.reset();
+    if (!asked) {
+        if (!why.isEmpty())
+            QMessageBox::warning(this, title, tr("Could not look for a newer Bridge Burner:\n%1").arg(why));
+        return;
+    }
+    if (!update.newer) {
+        QMessageBox::information(this, title, tr("Bridge Burner %1 is the newest there is.").arg(mine));
+        return;
+    }
+    if (!update.replaceable) {
+        if (QMessageBox::question(this, title, tr("Bridge Burner %1 is out (this is %2). Open the page it can be downloaded from?").arg(update.version, mine))
+            == QMessageBox::Yes)
+            QDesktopServices::openUrl(QUrl(update.page));
+        return;
+    }
+    if (QMessageBox::question(this, title, tr("Bridge Burner %1 is out (this is %2). Install it now?").arg(update.version, mine)) != QMessageBox::Yes)
+        return;
+
+    QProgressDialog loading(tr("Downloading Bridge Burner %1...").arg(update.version), tr("Cancel"), 0, 100, this);
+    loading.setWindowModality(Qt::WindowModal);
+    loading.setMinimumDuration(0);
+    loading.setValue(0);
+    const QString target = updateTarget();
+    const Tick fetching = [&] {
+        if (update.size > 0)
+            loading.setValue(int(qBound<qint64>(0, QFileInfo(target).size() * 100 / update.size, 99)));
+        QCoreApplication::processEvents();
+        return !loading.wasCanceled();
+    };
+    QString file;
+    const bool fetched = fetchUpdate(update, &file, &why, fetching);
+    loading.reset();
+    if (!fetched) {
+        if (!why.isEmpty())
+            QMessageBox::warning(this, title, tr("Could not download Bridge Burner %1:\n%2").arg(update.version, why));
+        return;
+    }
+#ifdef Q_OS_WIN
+    // The installer replaces the program's files, so this Bridge Burner has to be gone first.
+    QProcess::startDetached(file, {});
+    QCoreApplication::quit();
+#else
+    if (putInPlace(file, &why))
+        QMessageBox::information(this, title, tr("Bridge Burner %1 is in place. It starts the next time Bridge Burner is opened.").arg(update.version));
+    else
+        QMessageBox::warning(this, title, why);
+#endif
+}
+
+void MainWindow::showNotice()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Notice"));
+    auto *box = new QVBoxLayout(&dialog);
+    box->setContentsMargins(36, 28, 36, 28);
+    box->setSpacing(14);
+    auto *bot = new QLabel;
+    auto *movie = new QMovie(":/shakebot.gif", QByteArray(), &dialog);
+    movie->setScaledSize(QSize(120, 120));
+    bot->setMovie(movie);
+    movie->start();
+    box->addWidget(bot, 0, Qt::AlignHCenter);
+    QLabel *head = new QLabel(tr("THEY ARE TRYING TO\nSTEAL YOUR COMPUTER"));
+    head->setAlignment(Qt::AlignCenter);
+    head->setStyleSheet("font-size: 28px; font-weight: bold; color: #FFFF00;");
+    box->addWidget(head);
+    QLabel *text = new QLabel(tr("The algorithms in our favorite software are decades old. "
+                                 "A mathematical model is a truth about the world, not a copyrightable product. "
+                                 "Our digital products are all Turing machines replicating our favorite physical machines, with math. "
+                                 "You do not have to stay a slave to subscription software. "
+                                 "Install Linux. Build your own tools. Believe in yourself."));
+    text->setWordWrap(true);
+    text->setFixedWidth(520);
+    text->setStyleSheet("color: #C0C0C0; font-size: 15px;");
+    box->addWidget(text, 0, Qt::AlignHCenter);
+    QLabel *cta = new QLabel(tr("INSTALL LINUX NOW."));
+    cta->setAlignment(Qt::AlignCenter);
+    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: #FF00FF;");
+    box->addWidget(cta);
+    QPushButton *link = button("lmsband.github.io/LMS", "link");
+    link->setStyleSheet("color: #00FFFF;");
+    connect(link, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
+    box->addWidget(link, 0, Qt::AlignHCenter);
+    QPushButton *close = button(tr("Close"));
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    box->addWidget(close, 0, Qt::AlignHCenter);
+    dialog.exec();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    if (m_lightbox && centralWidget())
+        m_lightbox->setGeometry(centralWidget()->rect());
+}
+
+// Back in this window: darktable or GIMP may have been at the photos meanwhile.
+void MainWindow::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::ActivationChange && isActiveWindow() && m_stack && m_stack->currentWidget() == m_detail) {
+        QTimer::singleShot(0, this, [this] {
+            if (m_lightbox->isOpen())
+                m_lightbox->reload();
+            else
+                m_detail->refresh();
+        });
+    }
+}
+
+}  // namespace bb

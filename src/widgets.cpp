@@ -1,0 +1,272 @@
+#include "widgets.h"
+
+#include "images.h"
+
+#include <QEvent>
+#include <QFontMetrics>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QRunnable>
+#include <QThread>
+#include <QTimer>
+#include <QVariant>
+#include <QWidget>
+
+namespace bb {
+
+namespace colour {
+const char *const teal = "#008080", *const cyan = "#00FFFF", *const magenta = "#FF00FF", *const yellow = "#FFFF00", *const lime = "#00FF00",
+           *const silver = "#C0C0C0", *const gray = "#808080", *const black = "#000000", *const white = "#FFFFFF";
+const char *const bg = "#1a1a2e", *const bgSecondary = "#16213e", *const card = "#0f3460", *const danger = "#ff4444";
+}
+
+QString theme()
+{
+    return QStringLiteral(R"(
+* { font-family: "Courier New", "Courier Prime", "Liberation Mono", "DejaVu Sans Mono", monospace; font-size: 14px; }
+QWidget { background: #1a1a2e; color: #00FFFF; }
+QLabel { background: transparent; }
+QLabel[role="h2"] { font-size: 20px; font-weight: bold; color: #FFFF00; }
+QLabel[role="h3"] { font-size: 16px; font-weight: bold; color: #FF00FF; }
+QLabel[role="help"] { color: #C0C0C0; font-size: 12px; }
+QLabel[role="warn"] { color: #FFFF00; font-weight: bold; }
+QLabel[role="bad"] { color: #ff4444; font-weight: bold; }
+QLabel[role="good"] { color: #00FF00; font-weight: bold; }
+QLabel[role="stat"] { color: #C0C0C0; }
+#header { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #008080, stop:1 #16213e); border-bottom: 3px solid #00FFFF; }
+#logo { font-size: 26px; font-weight: bold; color: #FFFF00; }
+#footer { background: #16213e; color: #C0C0C0; border-top: 3px solid #00FFFF; padding: 6px; font-size: 12px; }
+#toolbar, #filters { background: #16213e; border-bottom: 2px solid #808080; }
+#notes { background: #16213e; border-bottom: 2px solid #808080; }
+QFrame[role="card"] { background: #0f3460; border: 3px solid #008080; }
+QFrame[role="card"]:hover { border-color: #00FFFF; }
+QFrame[role="step"] { background: #16213e; border: 3px solid #808080; }
+QFrame[role="day"] { background: #0f3460; border: 3px solid #808080; }
+QFrame[role="day"][picked="true"] { border-color: #00FF00; }
+QFrame[role="card"] QLabel[role="title"] { font-size: 16px; font-weight: bold; color: #FFFF00; }
+QPushButton { background: #C0C0C0; color: #000000; border: 2px outset #C0C0C0; padding: 6px 14px; font-weight: bold; }
+QPushButton:hover { background: #00FFFF; }
+QPushButton:pressed { border-style: inset; }
+QPushButton:disabled { background: #808080; color: #404040; }
+QPushButton[kind="primary"] { background: #FF00FF; color: #FFFFFF; border-color: #FF00FF; }
+QPushButton[kind="primary"]:hover { background: #FFFF00; color: #000000; }
+QPushButton[kind="danger"] { background: #ff4444; color: #FFFFFF; border-color: #ff4444; }
+QPushButton[kind="danger"]:hover, QPushButton[kind="danger"]:checked { background: #FFFFFF; color: #ff4444; }
+QPushButton[kind="success"] { background: #00a000; color: #FFFFFF; border-color: #00a000; }
+QPushButton[kind="success"]:hover, QPushButton[kind="success"]:checked { background: #00FF00; color: #000000; }
+QPushButton[kind="nav"] { background: transparent; color: #FFFFFF; border: 2px solid #FFFFFF; }
+QPushButton[kind="nav"]:hover { background: #FF00FF; }
+QPushButton[kind="nav"]:checked { background: #00FFFF; color: #000000; border-color: #00FFFF; }
+QPushButton[kind="tab"] { background: #16213e; color: #C0C0C0; border: 2px solid #808080; padding: 4px 12px; }
+QPushButton[kind="tab"]:hover { color: #00FFFF; border-color: #00FFFF; }
+QPushButton[kind="tab"]:checked { background: #FF00FF; color: #FFFFFF; border-color: #FF00FF; }
+QPushButton[kind="link"] { background: transparent; color: #C0C0C0; border: none; text-decoration: underline; }
+QPushButton[kind="x"] { background: #ff4444; color: #FFFFFF; border: none; padding: 0; font-size: 16px; }
+QPushButton[kind="x"]:hover { background: #FFFFFF; color: #ff4444; }
+QPushButton[kind="arrow"] { background: rgba(0, 0, 0, 120); color: #00FFFF; border: 2px solid #00FFFF; font-size: 28px; padding: 0; }
+QPushButton[kind="arrow"]:hover { background: #00FFFF; color: #000000; }
+QLineEdit, QPlainTextEdit, QComboBox { background: #000000; color: #00FF00; border: 3px inset #808080; padding: 5px; selection-background-color: #FF00FF; }
+QComboBox QAbstractItemView { background: #000000; color: #00FF00; selection-background-color: #FF00FF; }
+QCheckBox, QRadioButton { background: transparent; spacing: 8px; }
+QProgressBar { background: #000000; border: 3px inset #808080; height: 22px; text-align: center; color: #FFFFFF; }
+QProgressBar::chunk { background: #FF00FF; }
+QScrollArea, QListView { border: none; }
+QScrollBar:vertical { background: #16213e; width: 16px; }
+QScrollBar::handle:vertical { background: #008080; min-height: 30px; border: 2px outset #008080; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #16213e; height: 16px; }
+QScrollBar::handle:horizontal { background: #008080; min-width: 30px; border: 2px outset #008080; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QDialog { border: 3px solid #00FFFF; }
+QTextBrowser { background: #16213e; color: #C0C0C0; border: none; }
+QToolTip { background: #000000; color: #00FFFF; border: 1px solid #00FFFF; }
+)");
+}
+
+QPushButton *button(const QString &text, const char *kind)
+{
+    auto *b = new QPushButton(text);
+    if (kind)
+        b->setProperty("kind", QString::fromLatin1(kind));
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    return b;
+}
+
+// ---- FlowLayout ---------------------------------------------------------------------
+
+FlowLayout::FlowLayout(QWidget *parent, int margin, int spacing) : QLayout(parent)
+{
+    setContentsMargins(margin, margin, margin, margin);
+    setSpacing(spacing);
+}
+
+FlowLayout::~FlowLayout()
+{
+    while (QLayoutItem *item = takeAt(0))
+        delete item;
+}
+
+void FlowLayout::clear()
+{
+    while (QLayoutItem *item = takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+}
+
+void FlowLayout::setGeometry(const QRect &rect)
+{
+    QLayout::setGeometry(rect);
+    arrange(rect, true);
+}
+
+QSize FlowLayout::minimumSize() const
+{
+    QSize size;
+    for (const QLayoutItem *item : m_items)
+        size = size.expandedTo(item->minimumSize());
+    const QMargins m = contentsMargins();
+    return size + QSize(m.left() + m.right(), m.top() + m.bottom());
+}
+
+int FlowLayout::arrange(const QRect &rect, bool apply) const
+{
+    const QMargins m = contentsMargins();
+    const QRect area = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom());
+    int x = area.x(), y = area.y(), row = 0;
+    for (QLayoutItem *item : m_items) {
+        const QSize size = item->sizeHint();
+        if (x + size.width() > area.right() + 1 && row > 0) {
+            x = area.x();
+            y += row + spacing();
+            row = 0;
+        }
+        if (apply)
+            item->setGeometry(QRect(QPoint(x, y), size));
+        x += size.width() + spacing();
+        row = qMax(row, size.height());
+    }
+    return y + row - rect.y() + m.bottom();
+}
+
+// ---- Toaster ----------------------------------------------------------------------------
+
+Toaster::Toaster(QWidget *window) : QObject(window), m_window(window)
+{
+    window->installEventFilter(this);
+}
+
+void Toaster::show(const QString &message, const QString &kind)
+{
+    const char *edge = kind == "success" ? colour::lime : kind == "error" ? colour::danger : kind == "warning" ? colour::yellow : colour::cyan;
+    auto *toast = new QLabel(message, m_window);
+    toast->setStyleSheet(QStringLiteral("background: #000000; color: %1; border: 3px solid %1; padding: 10px 16px; font-weight: bold;").arg(edge));
+    toast->setWordWrap(true);
+    QFont bold = toast->font();
+    bold.setBold(true);
+    toast->setFixedWidth(qMin(460, QFontMetrics(bold).horizontalAdvance(message) + 50));
+    toast->adjustSize();
+    toast->show();
+    toast->raise();
+    m_toasts.append(toast);
+    while (m_toasts.size() > 4)         // culling fast makes many: the last few are the news
+        m_toasts.takeFirst()->deleteLater();
+    place();
+    QTimer::singleShot(3000, toast, [this, toast] {     // (not, if it was put away before its time: the timer goes with it)
+        m_toasts.removeOne(toast);
+        toast->deleteLater();
+        place();
+    });
+}
+
+void Toaster::place()
+{
+    int y = m_window->height() - 50;
+    for (int i = m_toasts.size() - 1; i >= 0; --i) {
+        QLabel *toast = m_toasts[i];
+        y -= toast->height() + 8;
+        toast->move(m_window->width() - toast->width() - 20, y);
+        toast->raise();
+    }
+}
+
+bool Toaster::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_window && event->type() == QEvent::Resize)
+        place();
+    return QObject::eventFilter(watched, event);
+}
+
+// ---- Loader -----------------------------------------------------------------------------
+
+namespace {
+class Task : public QRunnable
+{
+public:
+    explicit Task(std::function<void()> work) : m_work(std::move(work)) {}
+    void run() override { m_work(); }
+
+private:
+    std::function<void()> m_work;
+};
+}  // namespace
+
+Loader::Loader(QObject *parent) : QObject(parent)
+{
+    m_pool.setMaxThreadCount(qBound(2, QThread::idealThreadCount() - 1, 6));
+    m_urgent.setMaxThreadCount(2);
+}
+
+Loader::~Loader()
+{
+    m_pool.clear();
+    m_urgent.clear();
+    m_pool.waitForDone();
+    m_urgent.waitForDone();
+}
+
+void Loader::thumbnail(const QString &file, const QString &projectPath)
+{
+    m_pool.start(new Task([this, file, projectPath] {
+        const QString path = bb::thumbnail(file, projectPath);
+        const QImage image = path.isEmpty() ? QImage() : QImage(path);
+        QMetaObject::invokeMethod(this, [this, file, image] { emit thumbnailReady(file, image); }, Qt::QueuedConnection);
+    }), 1);
+}
+
+void Loader::prepare(const QString &file, const QString &projectPath)
+{
+    m_pool.start(new Task([file, projectPath] { bb::thumbnail(file, projectPath); }), 0);
+}
+
+void Loader::sample(const QString &file)
+{
+    m_pool.start(new Task([this, file] {
+        const QImage image = loadImage(file, 160);
+        QMetaObject::invokeMethod(this, [this, file, image] { emit sampleReady(file, image); }, Qt::QueuedConnection);
+    }), 1);
+}
+
+void Loader::preview(const QString &file, const QString &projectPath, int bound, int serial)
+{
+    m_urgent.start(new Task([this, file, projectPath, bound, serial] {
+        const QImage image = bb::preview(file, projectPath, bound);
+        QMetaObject::invokeMethod(this, [this, file, image, serial] { emit previewReady(file, image, serial); }, Qt::QueuedConnection);
+    }));
+}
+
+void Loader::run(QObject *owner, std::function<void()> work, std::function<void()> then)
+{
+    const QPointer<QObject> still(owner);
+    m_urgent.start(new Task([this, still, work, then] {
+        work();
+        QMetaObject::invokeMethod(this, [still, then] {
+            if (still)
+                then();
+        }, Qt::QueuedConnection);
+    }));
+}
+
+}  // namespace bb

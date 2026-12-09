@@ -1,0 +1,33 @@
+#include "mainwindow.h"
+
+#include <QApplication>
+#include <QIcon>
+
+#include <cstdio>
+#include <cstring>
+
+int main(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--version")) {
+            std::printf("bridgeburner %s\n", BB_VERSION);
+            return 0;
+        }
+    }
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName("bridgeburner");
+    QCoreApplication::setApplicationName("bridgeburner");
+    QCoreApplication::setApplicationVersion(BB_VERSION);
+    QGuiApplication::setApplicationDisplayName("Bridge Burner");
+    QGuiApplication::setDesktopFileName("bridgeburner");
+    QApplication::setWindowIcon(QIcon(":/icon-512.png"));
+
+    bb::MainWindow window;
+    window.show();
+    const QStringList args = app.arguments();
+    if (args.size() > 1 && !args[1].startsWith('-'))
+        window.openProject(args[1]);        // a project's folder
+    return app.exec();
+}
