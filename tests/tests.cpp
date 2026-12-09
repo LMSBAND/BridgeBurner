@@ -696,6 +696,8 @@ static void test_window()
     w.resize(1280, 860);
     w.show();
     wait(300);
+    CHECK(QFile::exists(":/shakebot.gif"));         // the pictures inside the program are there to be shown
+    CHECK(!QImage(":/icon-512.png").isNull());
     CHECK_EQ(w.findChildren<QFrame *>().size() > 0, true);
     int cards = 0;
     for (QFrame *f : w.findChildren<QFrame *>())

@@ -13,7 +13,17 @@
 #include <QVariant>
 #include <QWidget>
 
+static void bbResources()
+{
+    Q_INIT_RESOURCE(resources);
+}
+
 namespace bb {
+
+void initResources()
+{
+    bbResources();
+}
 
 namespace colour {
 const char *const teal = "#008080", *const cyan = "#00FFFF", *const magenta = "#FF00FF", *const yellow = "#FFFF00", *const lime = "#00FF00",

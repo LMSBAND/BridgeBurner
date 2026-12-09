@@ -704,6 +704,7 @@ void SettingsPage::reload()
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
+    initResources();
     setWindowTitle(tr("Bridge Burner - Kill Adobe Bridge!"));
     resize(1280, 860);
     setStyleSheet(theme());
@@ -733,6 +734,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     auto *movie = new QMovie(":/shakebot.gif", QByteArray(), this);
     movie->setScaledSize(QSize(52, 52));
     botPicture->setMovie(movie);
+    botPicture->setGeometry(0, 0, 52, 52);
     botPicture->setAttribute(Qt::WA_TransparentForMouseEvents);
     movie->start();
     connect(bot, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });

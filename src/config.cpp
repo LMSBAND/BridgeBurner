@@ -93,8 +93,10 @@ QString libraryPath()
     QString path = settings.value("library_path").toString();
     if (path.isEmpty()) {
         path = earlierLibrary();
-        if (path.isEmpty())
+        if (path.isEmpty()) {       // a machine that never had one: it gets one, in Pictures
             path = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/BridgeBurner";
+            QDir().mkpath(path);
+        }
         settings.setValue("library_path", path);
     }
     return QDir::cleanPath(path);

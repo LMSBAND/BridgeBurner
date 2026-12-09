@@ -24,6 +24,9 @@ extern const char *const teal, *const cyan, *const magenta, *const yellow, *cons
 extern const char *const bg, *const bgSecondary, *const card, *const danger;
 }
 QString theme();        // the style sheet the window wears
+// The pictures compiled into the program (:/shakebot.gif, the icon). They are in
+// a library, which a program has to ask for by name: before the first window.
+void initResources();
 QPushButton *button(const QString &text, const char *kind = nullptr);       // kind: "primary", "danger", "success", "nav", "tab", "link"
 
 // Lays its widgets out left to right, and on to the next row when one is full.

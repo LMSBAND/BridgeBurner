@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "widgets.h"
 
 #include <QApplication>
 #include <QIcon>
@@ -27,6 +28,7 @@ int main(int argc, char **argv)
     QCoreApplication::setApplicationVersion(BB_VERSION);
     QGuiApplication::setApplicationDisplayName("Bridge Burner");
     QGuiApplication::setDesktopFileName("bridgeburner");
+    bb::initResources();
     QApplication::setWindowIcon(QIcon(":/icon-512.png"));
 
     bb::MainWindow window;
