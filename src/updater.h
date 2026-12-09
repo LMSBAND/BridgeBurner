@@ -3,7 +3,7 @@
 // AppImage, or on Windows what the installer put in), fetch it and put it in
 // place. Nothing is asked of the network until this is chosen.
 //
-// Releases are GitHub's (bleavelle/BridgeBurner); BRIDGEBURNER_UPDATE_URL names
+// Releases are GitHub's (LMSBAND/BridgeBurner); BRIDGEBURNER_UPDATE_URL names
 // another place that answers in the same form. Files are fetched by curl (or
 // wget), which every Windows 10 and nearly every Linux has, so that no TLS
 // library has to be shipped. Only a download the release's SHA256SUMS vouches

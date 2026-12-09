@@ -847,7 +847,7 @@ void MainWindow::showHelp()
         "<li>Photos edited in darktable show as edited (DT), and are shown again whenever you change the edit</li>"
         "<li>Add notes to projects to remember what you shot</li>"
         "<li>The library location in Settings is where all your projects are stored</li></ul>"
-        "<p>Bridge Burner v%1 | <a style='color:#00FFFF' href='https://github.com/bleavelle/BridgeBurner'>GitHub</a></p>").arg(BB_VERSION));
+        "<p>Bridge Burner v%1 | <a style='color:#00FFFF' href='https://github.com/LMSBAND/BridgeBurner'>GitHub</a></p>").arg(BB_VERSION));
     box->addWidget(text);
     auto *foot = new QHBoxLayout;
     QPushButton *updates = button(tr("Check for Updates..."));

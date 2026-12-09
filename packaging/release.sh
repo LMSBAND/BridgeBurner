@@ -11,7 +11,7 @@
 set -e
 FROM=$PWD
 cd "$(dirname "$0")/.."
-REPO=bleavelle/BridgeBurner
+REPO=LMSBAND/BridgeBurner
 TOP=$PWD
 COPY=$TOP/build/release
 

@@ -67,7 +67,7 @@ Setup creates the virtualenv, installs dependencies, checks for ffmpeg/darktable
 ### Native app (version 3)
 
 Bridge Burner 3 is a C++/Qt rewrite of the same app: one program, no Python, no browser. It opens the same projects.
-Downloads for Windows and Linux are on the [releases page](https://github.com/bleavelle/BridgeBurner/releases/latest);
+Downloads for Windows and Linux are on the [releases page](https://github.com/LMSBAND/BridgeBurner/releases/latest);
 Settings > Check for Updates fetches newer ones from inside it.
 
 To build it yourself:

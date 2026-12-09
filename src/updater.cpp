@@ -17,7 +17,7 @@ namespace bb {
 
 namespace {
 
-const char *kLatest = "https://api.github.com/repos/bleavelle/BridgeBurner/releases/latest";
+const char *kLatest = "https://api.github.com/repos/LMSBAND/BridgeBurner/releases/latest";
 
 // Fetch a URL with curl or wget: into a file, or (toFile empty) into *out.
 bool fetch(const QString &url, const QString &toFile, QByteArray *out, QString *why, const Tick &tick)
