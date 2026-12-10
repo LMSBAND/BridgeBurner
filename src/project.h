@@ -63,6 +63,7 @@ public:
 
     bool cull(const QString &filename);
     bool keep(const QString &filename);
+    bool markAll(const QStringList &filenames, bool culled);    // every one of them culled, or kept: written once
     bool setNotes(const QString &notes);
     struct Deleted {
         QStringList deleted;
@@ -87,7 +88,11 @@ public:
     // was done to here is darktable's to develop (with what was edited there), or, on a
     // machine without darktable, developed here as it is.
     // held: the file's cleaned light (clean.h), if the caller has it: then it is not read again.
-    QString quickJpg(const QString &filepath, QString *error, const struct CleanedLight *held = nullptr) const;
+    // as: where to write it, if not where quickJpgPath() says.
+    QString quickJpg(const QString &filepath, QString *error, const struct CleanedLight *held = nullptr, const QString &as = QString()) const;
+    // Where a Quick JPG of the file goes: Exports/x.jpg. another: beside the one that is
+    // there already, as the first of x_v2.jpg, x_v3.jpg... that is not there yet.
+    QString quickJpgPath(const QString &filepath, bool another = false) const;
     // The project's own file that an export was made from: Exports/x.jpg and x_sidebyside.jpg
     // (and the x_clean.jpg and x_clean_sidebyside.jpg that used to be made) are all of x,
     // the RAW one if there are several. "": none here is.

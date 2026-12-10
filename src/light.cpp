@@ -12,7 +12,8 @@ namespace bb {
 
 bool Look::isPlain() const
 {
-    return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0;
+    return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
+           && vignette == 0;
 }
 
 QJsonObject Look::toJson() const
@@ -30,6 +31,7 @@ QJsonObject Look::toJson() const
     put("tint", tint);
     put("vibrance", vibrance);
     put("saturation", saturation);
+    put("vignette", vignette);
     return j;
 }
 
@@ -45,6 +47,7 @@ Look Look::fromJson(const QJsonObject &j)
     l.tint = get("tint", 1);
     l.vibrance = get("vibrance", 1);
     l.saturation = get("saturation", 1);
+    l.vignette = get("vignette", 1);
     return l;
 }
 
@@ -255,6 +258,10 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
     const float above = float(1.0 + 0.5 * look.highlights), below = float(1.0 - 0.5 * look.shadows), knee = 0.75f;
     const float ratio = float(1.0 + 0.6 * look.contrast), lift = float(look.exposure);
     const float sat = float(1.0 + look.saturation), vib = float(look.vibrance);
+    // The vignette: so many stops off at the corners, and less nearer the middle as the square
+    // of how far out a place is (as light falls off a lens).
+    const float corners = float(-2.0 * look.vignette), midX = 0.5f * float(w - 1), midY = 0.5f * float(h - 1);
+    const float perCorner = 1.0f / std::max(midX * midX + midY * midY, 1.0f);
 
     QImage out(w, h, QImage::Format_RGB888);
     shareOut(h, [&](int from, int to) {
@@ -275,6 +282,14 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                     }
                     const float now = middle + ratio * (seen + detail) + lift;
                     const float by = std::exp2(now - was);
+                    r *= by;
+                    g *= by;
+                    b *= by;
+                    light *= by;
+                }
+                if (corners != 0) {
+                    const float dx = float(x) - midX, dy = float(y) - midY;
+                    const float by = std::exp2(corners * (dx * dx + dy * dy) * perCorner);
                     r *= by;
                     g *= by;
                     b *= by;

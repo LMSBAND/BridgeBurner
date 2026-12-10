@@ -3,6 +3,7 @@
 #include "clean.h"
 #include "images.h"
 
+#include <QRegularExpression>
 #include <QPainter>
 
 #include "apps.h"
@@ -247,6 +248,29 @@ bool Project::cull(const QString &filename)
     return mark(this, filename, true);
 }
 
+bool Project::markAll(const QStringList &filenames, bool culled)
+{
+    QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now)
+    QSet<QString> culledNames = namesIn(fresh, "culled_files"), keptNames = namesIn(fresh, "kept_files");
+    const QSet<QString> these(filenames.begin(), filenames.end());
+    for (const QString &name : these) {
+        (culled ? culledNames : keptNames).insert(name);
+        (culled ? keptNames : culledNames).remove(name);
+    }
+    fresh["culled_files"] = sortedArray(culledNames);
+    fresh["kept_files"] = sortedArray(keptNames);
+    if (!saveMetadata(m_path, fresh))
+        return false;
+    metadata = fresh;
+    for (FileInfo &f : files) {
+        if (these.contains(f.filename)) {
+            f.culled = culled;
+            f.kept = !culled;
+        }
+    }
+    return true;
+}
+
 bool Project::keep(const QString &filename)
 {
     return mark(this, filename, false);
@@ -344,9 +368,21 @@ QString Project::tiffForGimp(const QString &raw, bool rebuild, QString *error) c
     return fail(QStringLiteral("Conversion failed - no output file created"));
 }
 
-QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held) const
+QString Project::quickJpgPath(const QString &filepath, bool another) const
 {
-    const QString stem = m_path + "/" + kExportsDir + "/" + stemOf(filepath), out = stem + ".jpg";
+    const QString stem = m_path + "/" + kExportsDir + "/" + stemOf(filepath);
+    if (!another)
+        return stem + ".jpg";
+    for (int n = 2;; ++n) {
+        const QString path = QStringLiteral("%1_v%2.jpg").arg(stem).arg(n);
+        if (!QFile::exists(path))
+            return path;
+    }
+}
+
+QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held, const QString &as) const
+{
+    const QString out = as.isEmpty() ? quickJpgPath(filepath) : as, stem = out.left(out.size() - 4);
     if (!isRawExt(extOf(filepath)))
         return exportFullJpeg(filepath, out, error) ? out : QString();
 
@@ -403,16 +439,25 @@ QString Project::originalOf(const QString &exportPath) const
             break;
         }
     }
-    QString found;
-    for (const FileInfo &f : files) {
-        if (f.isExport || stemOf(QFileInfo(f.filepath).fileName()).compare(stem, Qt::CaseInsensitive) != 0)
-            continue;
-        if (f.type == FileType::Raw)
-            return f.filepath;
-        if (found.isEmpty())
-            found = f.filepath;
+    // (x_v2 is another export of x: unless the project has a file that is itself called x_v2)
+    QStringList stems{stem};
+    const QRegularExpressionMatch another = QRegularExpression(QStringLiteral("^(.+)_v\\d+$")).match(stem);
+    if (another.hasMatch())
+        stems << another.captured(1);
+    for (const QString &each : stems) {
+        QString found;
+        for (const FileInfo &f : files) {
+            if (f.isExport || stemOf(QFileInfo(f.filepath).fileName()).compare(each, Qt::CaseInsensitive) != 0)
+                continue;
+            if (f.type == FileType::Raw)
+                return f.filepath;
+            if (found.isEmpty())
+                found = f.filepath;
+        }
+        if (!found.isEmpty())
+            return found;
     }
-    return found;
+    return QString();
 }
 
 Look Project::look(const QString &filepath) const

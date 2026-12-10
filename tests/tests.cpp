@@ -16,6 +16,8 @@
 #include "updater.h"
 #include "widgets.h"
 
+#include <QTimer>
+#include <QMessageBox>
 #include <QListView>
 #include <QSettings>
 #include <QComboBox>
@@ -27,6 +29,7 @@
 #include <QJsonDocument>
 #include <QElapsedTimer>
 #include <QKeyEvent>
+#include <QWheelEvent>
 #include <QLabel>
 #include <QMimeData>
 #include <QMenu>
@@ -1036,6 +1039,15 @@ static void test_clean()
         wait(300);
         CHECK(!cleaner.busy() && cleaned.isEmpty());
         setBackgroundClean(true);
+        setBackgroundCleanIso(0);
+        cleaner.settingsChanged();                      // the photo is not kept: it is left alone, whatever it was taken at
+        CHECK(waitFor([&] { return !cleaner.busy(); }, 20000));
+        CHECK(cleaned.isEmpty() && !hasKeptCleaning(raw, path));
+        {
+            Project marks(path);
+            CHECK(marks.load());
+            CHECK(marks.keep("made_0001.dng") && marks.keep("not_0002.arw"));
+        }
         setBackgroundCleanIso(int(rawIso(raw)) + 100);  // above what the file was taken at: it is left alone
         cleaner.settingsChanged();
         CHECK(waitFor([&] { return !cleaner.busy(); }, 20000));
@@ -1053,6 +1065,13 @@ static void test_clean()
         CHECK(hasKeptCleaning(raw, path));
         CHECK(!said.filter("Cleaning in the background: made_0001.dng (1 of 2)").isEmpty());    // (the other is not one it can clean)
         CHECK(said.last().startsWith("Cleaned in the background: 1 photo"));
+        // a photo kept while it is at it, or after: looked at again, and cleaned
+        QFile::remove(keptCleaningPath(raw, path));
+        cleaned.clear();
+        cleaner.marksChanged();
+        CHECK(waitFor([&] { return !cleaner.busy() && !cleaned.isEmpty(); }, 120000));
+        wait(100);
+        CHECK_EQ(cleaned, QStringList{raw});
         cleaned.clear();
         cleaner.settingsChanged();                      // again: there is nothing left to do
         CHECK(waitFor([&] { return !cleaner.busy(); }, 20000));
@@ -1075,7 +1094,9 @@ static void test_light()
     look.exposure = 0.5;
     look.shadows = 0.4;
     look.vibrance = -0.3;
+    look.vignette = 0.6;
     const Look back = Look::fromJson(look.toJson());
+    CHECK_EQ(back.vignette, 0.6);
     CHECK_EQ(back.exposure, 0.5);
     CHECK_EQ(back.shadows, 0.4);
     CHECK_EQ(back.vibrance, -0.3);
@@ -1148,6 +1169,20 @@ static void test_light()
     Look grey;
     grey.saturation = -1;
     CHECK_EQ(colourOf(developed(rgb, frame, 1.0, grey), loud), 0);
+    // vignette: the corners darker and the middle as it was; turned down, the corners lighter
+    {
+        Grid flat[3] = {Grid(64, 48, 0.2f), Grid(64, 48, 0.2f), Grid(64, 48, 0.2f)};
+        RawFrame plain;
+        Look dark, light;
+        dark.vignette = 1;
+        light.vignette = -0.5;
+        const QImage as = developed(flat, plain, 1.0, Look()), darker = developed(flat, plain, 1.0, dark), lighter = developed(flat, plain, 1.0, light);
+        CHECK(!Look().isPlain() == false && !dark.isPlain());
+        CHECK(qAbs(qGreen(darker.pixel(32, 24)) - qGreen(as.pixel(32, 24))) <= 1);
+        CHECK(qGreen(darker.pixel(0, 0)) < qGreen(as.pixel(0, 0)) / 2);
+        CHECK(qGreen(darker.pixel(16, 12)) < qGreen(as.pixel(16, 12)) && qGreen(darker.pixel(16, 12)) > qGreen(darker.pixel(0, 0)));
+        CHECK(qGreen(lighter.pixel(63, 47)) > qGreen(as.pixel(63, 47)));
+    }
     // vibrance: the quiet colour gains more of itself than the loud one does
     Look vivid;
     vivid.vibrance = 1;
@@ -1291,6 +1326,29 @@ static void test_window()
     CHECK_EQ(box->currentFile(), beach + "/RAW/beach_0001.arw");
     key(box, Qt::Key_Space);                                // it was culled: kept now (and on to the next)
     CHECK_EQ(box->currentFile(), beach + "/JPEG/beach_0001.jpg");
+    {
+        // what was said of a photo is round it: green for one that is kept, red for one that is culled
+        const auto edged = [&](const char *colour) {
+            wait(500);
+            const QImage seen = box->grab().toImage();
+            const QRgb wanted = QColor(colour).rgb();
+            int n = 0;
+            for (int y = 0; y < seen.height(); ++y) {
+                for (int x = 0; x < seen.width(); ++x)
+                    n += seen.pixel(x, y) == wanted;
+            }
+            return n;
+        };
+        const int culledButton = edged(colour::danger);    // (red there always is: the button that culls)
+        CHECK(edged(colour::lime) > 1000);                  // (this one was kept above)
+        shot(&w, "3-lightbox-kept");
+        key(box, Qt::Key_Left);                             // the RAW file, kept now
+        CHECK(edged(colour::lime) > 1000);
+        key(box, Qt::Key_Right);
+        key(box, Qt::Key_Right);                            // the video, of which nothing was said... it was kept above too
+        key(box, Qt::Key_Left);
+        CHECK(edged(colour::danger) < culledButton + 200);  // no red round a kept one
+    }
     key(box, Qt::Key_Right);
     key(box, Qt::Key_Right);
     CHECK_EQ(box->currentFile(), beach + "/JPEG/beach_0002.jpg");
@@ -1399,9 +1457,91 @@ static void test_window()
     for (QFrame *f : w.findChildren<QFrame *>())
         cards += f->property("role").toString() == "card";
     CHECK_EQ(cards, 3);
-    w.showView("settings");
+    // Settings come up over the window, which stays where it was; and from Import, Projects goes back to
+    // the project that was open, as it was left
+    {
+        w.openProject(beach);
+        DetailPage *at = w.detail();
+        at->setFilter("image");
+        auto *files = w.findChild<FileGrid *>();
+        CHECK_EQ(files->model()->rowCount(), 5);
+        QPushButton *projectsButton = nullptr, *settingsButton = w.findChild<QPushButton *>("settingsButton");
+        for (QPushButton *b : w.findChildren<QPushButton *>()) {
+            if (b->text() == "Projects" && b->property("kind").toString() == "nav")
+                projectsButton = b;
+        }
+        CHECK(projectsButton && settingsButton);
+        CHECK(!w.settingsDialog()->isVisible());
+        settingsButton->click();
+        wait(200);
+        CHECK(w.settingsDialog()->isVisible());
+        CHECK(at->isVisible());                         // the project is still what is behind it
+        w.settingsDialog()->accept();
+        CHECK(!w.settingsDialog()->isVisible() && at->isVisible());
+        CHECK_EQ(files->model()->rowCount(), 5);
+        w.showView("import");
+        CHECK(!at->isVisible());
+        projectsButton->click();                        // back to the project, the tab it was on
+        CHECK(at->isVisible());
+        CHECK_EQ(files->model()->rowCount(), 5);
+        projectsButton->click();                        // and from the project, to the list of them
+        CHECK(!at->isVisible());
+        w.showView("import");
+        projectsButton->click();                        // (from Import again: the list was what was left)
+        CHECK(!at->isVisible());
+
+        // Keep All and Cull All: every photo that is shown
+        w.openProject(beach);
+        auto *search = w.findChild<QLineEdit *>("search");
+        auto *keepAll = w.findChild<QPushButton *>("keepAll"), *cullAll = w.findChild<QPushButton *>("cullAll");
+        CHECK(search && keepAll && cullAll);
+        at->setFilter("unassigned");
+        const int unassigned = files->model()->rowCount();
+        Project before(beach);
+        before.load();
+        const int keptBefore = before.keptCount(), culledBefore = before.culledCount();
+        CHECK(unassigned > 0);
+        cullAll->click();                               // nothing of what is shown was decided otherwise: not asked
+        Project after(beach);
+        after.load();
+        CHECK_EQ(after.culledCount(), culledBefore + unassigned);
+        CHECK_EQ(after.keptCount(), keptBefore);
+        CHECK_EQ(files->model()->rowCount(), 0);        // (none is unassigned now)
+        // what was decided the other way is asked about: all of them, or only the others
+        at->setFilter("all");
+        const int all = files->model()->rowCount();
+        QString asked;
+        QTimer::singleShot(300, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                asked = box->text();
+                box->findChild<QPushButton *>("markRest")->click();
+            }
+        });
+        keepAll->click();
+        CHECK(asked.contains("are culled. Keep those too?"));
+        after.load();
+        CHECK_EQ(after.culledCount(), culledBefore + unassigned);      // (the culled ones were left)
+        QTimer::singleShot(300, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->findChild<QPushButton *>("markAll")->click();
+        });
+        keepAll->click();
+        after.load();
+        CHECK_EQ(after.culledCount(), 0);
+        CHECK_EQ(after.keptCount(), all);
+        // ...and put back as it was, for what follows
+        after.markAll(QStringList(), true);
+        QJsonObject was = before.metadata, now = loadMetadata(beach);
+        now["culled_files"] = was.value("culled_files");
+        now["kept_files"] = was.value("kept_files");
+        CHECK(saveMetadata(beach, now));
+        at->refresh();
+        at->setFilter("all");
+        w.showView("projects");
+    }
+    w.showSettings();
     wait(500);
-    shot(&w, "8-settings");
+    shot(w.settingsDialog(), "8-settings");
 
     // what a box of choices lets down: a list of its own, solid, in a frame
     if (auto *brightness = w.findChild<QComboBox *>("cleanBrightness")) {
@@ -1447,11 +1587,10 @@ static void test_window()
                         CHECK(!sheet.contains(colour, Qt::CaseInsensitive));
                 }
                 wait(150);
-                shot(&w, qPrintable("colours-" + QString(each.name).replace(' ', '-') + "-settings"));
+                shot(w.settingsDialog(), qPrintable("colours-" + QString(each.name).replace(' ', '-') + "-settings"));
                 w.showView("detail");
                 wait(250);
                 shot(&w, qPrintable("colours-" + QString(each.name).replace(' ', '-') + "-grid"));
-                w.showView("settings");
             }
             colours->setCurrentIndex(0);
             emit colours->activated(0);
@@ -1461,6 +1600,7 @@ static void test_window()
         setScheme("no such scheme");
         CHECK_EQ(scheme().name, QString("LMS"));
     }
+    w.settingsDialog()->accept();
     import->reset();
 }
 
@@ -1520,6 +1660,28 @@ static void test_adjust()
     wait(300);
     const QImage notCleaned(exported);
     QFile::remove(exported);
+    // Z: the magnifying glass. The whole picture is made for it (every place the file has), and
+    // again when what is shown is another picture; put away, it is let go.
+    {
+        auto *magnifyButton = box.findChild<QPushButton *>("magnify");
+        CHECK(magnifyButton && magnifyButton->isVisible() && !box.magnifying());
+        key(&box, Qt::Key_Z);
+        CHECK(box.magnifying() && magnifyButton->isChecked());
+        const QPoint over(box.width() / 2 - 140, box.height() / 2 - 40);
+        QMouseEvent move(QEvent::MouseMove, over, box.mapToGlobal(over), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&box, &move);
+        CHECK(waitFor([&] { box.update(); return !box.magnifiedFrom().isEmpty(); }, 30000));
+        CHECK(qMax(box.magnifiedFrom().width(), box.magnifiedFrom().height()) > qMax(w, h) - 32);
+        wait(200);
+        shot(&window, "9-magnified");
+        QWheelEvent wheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&box, &wheel);
+        exposure->setValue(60);         // another Look: another whole picture
+        CHECK(waitFor([&] { box.update(); QApplication::processEvents(); return !box.magnifiedFrom().isEmpty(); }, 30000));
+        exposure->setValue(50);
+        key(&box, Qt::Key_Z);
+        CHECK(!box.magnifying() && !magnifyButton->isChecked() && box.magnifiedFrom().isEmpty());
+    }
     // B: the photo as it was, and back
     key(&box, Qt::Key_B);
     CHECK(beforeButton->isChecked());
@@ -1547,6 +1709,47 @@ static void test_adjust()
     key(&box, Qt::Key_J);
     CHECK(waitFor([&] { return QFile::exists(exported); }, 20000));
     wait(300);
+    // one is there already: it is asked whether to replace it or to keep both
+    {
+        const QString second = path + "/Exports/made_0001_v2.jpg", third = path + "/Exports/made_0001_v3.jpg";
+        const QDateTime was = QFileInfo(exported).lastModified();
+        QString asked;
+        const auto answer = [&](const char *with) {
+            QTimer::singleShot(300, [&asked, with] {
+                if (auto *question = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    asked = question->text();
+                    if (with)
+                        question->findChild<QPushButton *>(with)->click();
+                    else
+                        question->reject();
+                }
+            });
+        };
+        answer(nullptr);            // neither: nothing is written
+        key(&box, Qt::Key_J);
+        CHECK_EQ(asked, QString("made_0001.jpg is in Exports already."));
+        wait(1500);
+        CHECK(!QFile::exists(second) && QFileInfo(exported).lastModified() == was);
+        answer("exportBoth");
+        key(&box, Qt::Key_J);
+        CHECK(waitFor([&] { return QFile::exists(second); }, 20000));
+        wait(300);
+        CHECK(QFileInfo(exported).lastModified() == was);
+        answer("exportBoth");       // and again: the next number
+        key(&box, Qt::Key_J);
+        CHECK(waitFor([&] { return QFile::exists(third); }, 20000));
+        wait(1100);
+        answer("exportReplace");
+        key(&box, Qt::Key_J);
+        CHECK(waitFor([&] { return QFileInfo(exported).lastModified() > was; }, 20000));
+        wait(300);
+        // the second export is still the same photo's
+        Project again(path);
+        CHECK(again.load());
+        CHECK_EQ(again.originalOf(second), file);
+        QFile::remove(second);
+        QFile::remove(third);
+    }
     key(&box, Qt::Key_A);
     CHECK(!panel->isVisible());
     // cleaned once, it stays cleaned: kept in the project, and read back when the photo is come to again

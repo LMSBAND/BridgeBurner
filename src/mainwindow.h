@@ -13,6 +13,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QDialog;
 class QButtonGroup;
 class QLabel;
 class QLineEdit;
@@ -102,9 +103,11 @@ public:
     bool isOpen() const { return m_project.isOpen(); }
     void refresh();         // from the folder again: files may have been edited elsewhere
     void setFilter(const QString &filter);
+    void markShown(bool culled);    // every photo the filter and the search show, culled or kept
 
 signals:
     void back();
+    void marked();          // photos were culled or kept
 
 private:
     void show();            // the files the filter lets through, and the numbers
@@ -158,7 +161,9 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
-    void showView(const QString &view);         // "projects", "detail", "import", "settings"
+    void showView(const QString &view);         // "projects", "detail", "import"
+    void showSettings();                        // the settings, in a window of their own over this one
+    QDialog *settingsDialog() const { return m_settingsDialog; }
     void openProject(const QString &path);
     void showHelp();
     void showNotice();
@@ -180,7 +185,9 @@ private:
     ImportPage *m_import;
     SettingsPage *m_settings;
     Lightbox *m_lightbox;
-    QPushButton *m_navProjects, *m_navImport, *m_navSettings;
+    QPushButton *m_navProjects, *m_navImport;
+    QDialog *m_settingsDialog = nullptr;
+    QString m_cameFrom = "projects";    // what was shown when Import was gone to: Projects goes back to it
     BackgroundCleaner *m_cleaner;
 };
 

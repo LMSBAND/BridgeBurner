@@ -18,8 +18,14 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
+#include <QStringList>
 
 #include <cstdio>
+#include <vector>
+#include <functional>
+#include <cmath>
+#include <algorithm>
 
 using namespace bb;
 
@@ -39,12 +45,212 @@ static Grid read(const QString &path, int w, int h)
     return g;
 }
 
+// How good a cleaning is, split into what it throws away and what it leaves in
+// (MontySAI/experiments/denoise/judge.py, in C++). A clean frame (ISO 100) is
+// given the same noise twice over, independently, and cleaned both times.
+// Where the two results are wrong in the same way, that is picture thrown
+// away; the rest of the error is noise left in. In the noise's own power: 1.00
+// is all of it, lower is better. Said for the whole frame, and for where it is
+// flat, where there is faint detail, and at edges.
+struct Variant {
+    const char *name;
+    std::function<Planes(const Planes &, const RawFrame &, Grid *)> clean;
+};
+
+static std::vector<Variant> variants()
+{
+    return {
+        {"before (squares, turned, walked)", [](const Planes &Y, const RawFrame &f, Grid *den) { return columns(Y, f, den); }},
+        {"the surfaces alone", [](const Planes &Y, const RawFrame &, Grid *den) {
+             std::vector<double> shares;
+             const Planes E = surfaces(Y, den, 3, 1.5, 6.0, &shares);
+             if (den) {
+                 std::printf("      (places no square spoke for, then 8, 16, 32 a side:");
+                 for (double s : shares)
+                     std::printf(" %.1f%%", 100 * s);
+                 std::printf(")\n");
+             }
+             return E;
+         }},
+        {"quick", [](const Planes &Y, const RawFrame &f, Grid *den) { return columnsQuick(Y, f, den); }},
+        {"quick, nothing held back", [](const Planes &Y, const RawFrame &f, Grid *den) { return columnsQuick(Y, f, den, 1024, 10, 1.5, 4, 20, 1.5, 200, 0.0); }},
+        {"quick, plenty 128", [](const Planes &Y, const RawFrame &f, Grid *den) { return columnsQuick(Y, f, den, 1024, 10, 1.5, 4, 20, 1.5, 128); }},
+    };
+}
+
+static int judge(const QString &path, const QStringList &only, double dim = 1)
+{
+    const double A = 23.5, B = 900.0, ownA = 0.23;      // the A9's noise at ISO 12800, and at ISO 100
+    RawFile file(path);
+    if (!file.isOpen()) {
+        std::printf("%s\n", qPrintable(file.error()));
+        return 1;
+    }
+    const RawFrame &frame = file.frame();
+    Grid clean = mosaicOf(frame);
+    // dim: the same scene with that much less light on it (a dark, underexposed frame): its detail is
+    // then faint beside the noise, which is where a cleaning that only looks good on bright frames shows.
+    for (float &v : clean.v)
+        v /= float(dim);
+    const NoiseModel put{A, B};
+    const Grid n1 = renoised(clean, put, 1), n2 = renoised(clean, put, 2);
+    const NoiseModel noise = measureNoise(planesOf(n1, frame), whiteOf(frame));
+    const Planes T = stabilised(planesOf(clean, frame), noise);
+    const Planes Y1 = stabilised(planesOf(n1, frame), noise), Y2 = stabilised(planesOf(n2, frame), noise);
+    const int w = T.p[0].w, h = T.p[0].h, m = 32;
+    const double own = ownA / A;
+    // how busy the picture is at each place: the truth's own spread over five by five
+    Grid busy[4];
+    for (int k = 0; k < 4; ++k) {
+        Grid sq(w, h);
+        for (size_t i = 0; i < sq.v.size(); ++i)
+            sq.v[i] = T.p[k].v[i] * T.p[k].v[i];
+        const Grid mean = boxMean(T.p[k], 2), meanSq = boxMean(sq, 2);
+        busy[k] = Grid(w, h);
+        for (size_t i = 0; i < sq.v.size(); ++i)
+            busy[k].v[i] = std::sqrt(std::max(meanSq.v[i] - mean.v[i] * mean.v[i], 0.0f));
+    }
+    std::printf("%s  %dx%d places a colour%s, noise put on a=%.1f b=%.0f, measured a=%.2f b=%.1f\n", qPrintable(QFileInfo(path).fileName()), w, h,
+                dim != 1 ? qPrintable(QStringLiteral(", 1/%1 of the light").arg(dim)) : "", A, B, noise.a, noise.b);
+    // blotch: the noise left in as it is over 8 x 8 places at a time, in the units of noise left in place by
+    // place: as much as "left in" if what is left is fine grain, more if it lies in blotches.
+    std::printf("%-34s %7s %7s %7s %7s | flat %7s %6s | faint %7s %6s | edges %7s %6s %6s | %6s\n", "", "error", "thrown", "left in", "blotch", "thrown",
+                "left", "thrown", "left", "thrown", "left", "stand", "secs");
+    for (const Variant &v : variants()) {
+        bool wanted = only.isEmpty();
+        for (const QString &o : only)
+            wanted = wanted || QString::fromLatin1(v.name).contains(o);
+        if (!wanted)
+            continue;
+        QElapsedTimer t;
+        t.start();
+        Grid den;
+        const Planes E1 = v.clean(Y1, frame, &den), E2 = v.clean(Y2, frame, nullptr);
+        const double secs = t.elapsed() / 2000.0;
+        // [0] all of it, [1] flat, [2] faint, [3] edges: the sums of e1 e1, e1 e2, and how many
+        double s11[4] = {}, s12[4] = {}, n[4] = {};
+        std::vector<float> standAtEdges;
+        for (int k = 0; k < 4; ++k) {
+            for (int y = m; y < h - m; ++y) {
+                for (int x = m; x < w - m; ++x) {
+                    const double e1 = double(E1.p[k].at(y, x)) - T.p[k].at(y, x), e2 = double(E2.p[k].at(y, x)) - T.p[k].at(y, x);
+                    const float b = busy[k].at(y, x);
+                    const int which = b < 0.2f ? 1 : b >= 1.6f ? 3 : b < 0.8f ? 2 : 0;
+                    s11[0] += e1 * e1; s12[0] += e1 * e2; n[0] += 1;
+                    if (which) {
+                        s11[which] += e1 * e1; s12[which] += e1 * e2; n[which] += 1;
+                    }
+                    if (which == 3 && !den.isNull())
+                        standAtEdges.push_back(den.at(y, x));
+                }
+            }
+        }
+        // the noise left in, in blotches: (e1 - e2) / sqrt 2 is one draw of it; its mean over 8 x 8, squared, times 64
+        double blotch = 0;
+        {
+            double sum = 0, count = 0;
+            for (int k = 0; k < 4; ++k) {
+                for (int y = m; y + 8 <= h - m; y += 8) {
+                    for (int x = m; x + 8 <= w - m; x += 8) {
+                        double a = 0;
+                        for (int j = 0; j < 8; ++j) {
+                            for (int i = 0; i < 8; ++i)
+                                a += double(E1.p[k].at(y + j, x + i)) - E2.p[k].at(y + j, x + i);
+                        }
+                        sum += a * a / 64.0 / 2.0;
+                        count += 1;
+                    }
+                }
+            }
+            blotch = sum / count;
+        }
+        double thrown[4], left[4], error = s11[0] / n[0];
+        for (int i = 0; i < 4; ++i) {
+            const double all = n[i] > 0 ? s11[i] / n[i] : 0, cross = n[i] > 0 ? s12[i] / n[i] : 0;
+            thrown[i] = std::max(cross - own, 0.0);
+            left[i] = all - cross;
+        }
+        float stand = 0;
+        if (!standAtEdges.empty()) {
+            std::nth_element(standAtEdges.begin(), standAtEdges.begin() + standAtEdges.size() / 2, standAtEdges.end());
+            stand = standAtEdges[standAtEdges.size() / 2];
+        }
+        std::printf("%-34s %7.4f %7.4f %7.4f %7.4f |      %7.4f %6.4f |       %7.4f %6.4f |       %7.4f %6.4f %6.0f | %6.2f\n", v.name, error, thrown[0], left[0],
+                    blotch, thrown[1], left[1], thrown[2], left[2], thrown[3], left[3], stand, secs);
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     if (argc < 3) {
         std::printf("bb-cleancheck file.arw folder [a b]\n");
         return 1;
+    }
+    // bb-cleancheck --judge clean.arw [variant...]: how good and how quick each way of cleaning is (see judge())
+    if (QString::fromLocal8Bit(argv[1]) == "--judge") {
+        QStringList only;
+        double dim = 1;
+        for (int i = 3; i < argc; ++i) {
+            const QString a = QString::fromLocal8Bit(argv[i]);
+            if (a.startsWith("dim="))
+                dim = a.mid(4).toDouble();
+            else
+                only << a;
+        }
+        return judge(QString::fromLocal8Bit(argv[2]), only, dim);
+    }
+    // bb-cleancheck --focus file.arw out.png: where the cleaning goes easy (white: as easy as it goes), as the sensor has it
+    if (QString::fromLocal8Bit(argv[1]) == "--focus" && argc > 3) {
+        RawFile file(QString::fromLocal8Bit(argv[2]));
+        if (!file.isOpen())
+            return 1;
+        const Grid mosaic = mosaicOf(file.frame());
+        const NoiseModel noise = measureNoise(planesOf(mosaic, file.frame()), whiteOf(file.frame()));
+        Grid left;
+        cleanedMosaic(mosaic, file.frame(), noise, nullptr, &left);
+        QImage map(left.w, left.h, QImage::Format_Grayscale8);
+        for (int y = 0; y < left.h; ++y) {
+            for (int x = 0; x < left.w; ++x)
+                map.scanLine(y)[x] = uchar(std::min(255.0f, left.at(y, x) / 0.3f * 255.0f));
+        }
+        return map.save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
+    }
+    // bb-cleancheck --plain file.arw out.png: the file developed as it is, neither cleaned nor sharpened
+    if (QString::fromLocal8Bit(argv[1]) == "--plain" && argc > 3) {
+        const CleanedLight light = plainLight(QString::fromLocal8Bit(argv[2]));
+        if (light.isNull()) {
+            std::printf("%s\n", qPrintable(light.error));
+            return 1;
+        }
+        return developed(light.srgb, light.frame, light.gain, Look()).save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
+    }
+    // bb-cleancheck --picture file.arw out.png: the file cleaned, sharpened and developed, start to finish
+    if (QString::fromLocal8Bit(argv[1]) == "--picture" && argc > 3) {
+        const Cleaned all = cleanPicture(QString::fromLocal8Bit(argv[2]));
+        if (all.picture.isNull()) {
+            std::printf("%s\n", qPrintable(all.error));
+            return 1;
+        }
+        std::printf("blur %.2f from %d edges\n", all.blur, all.edges);
+        return all.picture.save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
+    }
+    // bb-cleancheck --time file.arw: one cleaning, and how long each stage of it took
+    if (QString::fromLocal8Bit(argv[1]) == "--time") {
+        qputenv("BB_CLEAN_TIMES", "1");
+        QElapsedTimer whole;
+        whole.start();
+        const CleanedLight light = cleanLight(QString::fromLocal8Bit(argv[2]));
+        std::fprintf(stderr, "  %-46s %7.2f s\n", "ALL OF IT", whole.elapsed() / 1000.0);
+        if (light.isNull()) {
+            std::printf("%s\n", qPrintable(light.error));
+            return 1;
+        }
+        std::printf("%dx%d, noise a=%.4f b=%.2f, blur %.2f from %d edges\n", light.srgb[0].w, light.srgb[0].h, light.noise.a, light.noise.b,
+                    light.blur, light.edges);
+        return 0;
     }
     const QString path = QString::fromLocal8Bit(argv[1]), dir = QString::fromLocal8Bit(argv[2]);
     QElapsedTimer t;

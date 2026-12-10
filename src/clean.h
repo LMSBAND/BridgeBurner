@@ -23,8 +23,16 @@
 // better than one does: the readings averaged are mostly not the ones that
 // chose what to average.
 //
+// That is asked of every place near every place, which is slow, and most of a
+// picture does not need it: it is surface, noise about light that is level or
+// changes evenly, and can be recognised as that a whole square at a time
+// (surfaces.cpp). So the surfaces are found first, and the look-alikes only
+// for what they leave: detail, edges, and whatever might be either. How good
+// a cleaning is, and how quick, is measured by tools/cleancheck.cpp --judge.
+//
 // The sharpening is in sharpen.h. Both were worked out and measured in Python
-// first (MontySAI/experiments/denoise): this follows that, stage for stage.
+// first (MontySAI/experiments/denoise): the look-alikes follow that, stage for
+// stage.
 #pragma once
 
 #include "grid.h"
@@ -35,6 +43,7 @@
 
 #include <atomic>
 #include <functional>
+#include <vector>
 
 namespace bb {
 
@@ -67,8 +76,31 @@ Planes unstabilised(const Planes &planes, const NoiseModel &noise);
 //                 right up to the edge and along it
 // standIns: how many places stood in for each (itself among them).
 Planes columns(const Planes &stabilised, const RawFrame &frame, Grid *standIns = nullptr, int search = 10, int patch = 1, double agree = 1.5);
+// The surfaces (surfaces.cpp): what of the picture is noise on an even surface and nothing
+// else, recognised as that, a square at a time, and made of the squares' own planes. For
+// most of a picture that is all the cleaning there is to do, and it costs little.
+// lattices: how many sizes of square (8, 16, 32... places a side). standIns: how many
+// readings stood in for each place (1: nobody spoke for it). shares: how much of the picture
+// nobody spoke for, then how much each size was the largest to speak for.
+// detail: how far off the squares about each place are, on the whole: next to nothing where the picture is blurred or bare, 1 and more where it is in focus.
+Planes surfaces(const Planes &stabilised, Grid *standIns = nullptr, int lattices = 3, double agree = 1.5, double dissent = 6.0,
+                std::vector<double> *shares = nullptr, int speakFrom = 1, Grid *detail = nullptr);
+// The cleaning as it is done now: the surfaces first; then, only where they left a place
+// with fewer than `enough` standing in for it (detail, edges), the look-alikes as columns()
+// finds them: squares, turned (where there are still fewer than turnedBelow), walked.
+// Going easy. What is in focus has detail all over it, some of it too faint to tell from
+// noise a place at a time, and a cleaning takes that with the noise. What is blurred has
+// none to lose. So where the picture is in focus about a place (surfaces() says), the
+// cleaning is held back: up to `ease` of what it would take off is left on. Nothing is
+// held back where it is not: a blurred background is cleaned as hard as ever.
+// easeGiven: how much to leave at each place, if that is settled already (a cleaning done
+// again must leave what the first one left). easeMade: what was settled here.
+Planes columnsQuick(const Planes &stabilised, const RawFrame &frame, Grid *standIns = nullptr, float enough = 1024, int search = 10, double agree = 1.5,
+                    int lattices = 4, double turnedBelow = 20, double surfacesAgree = 1.5, int plenty = 200, double ease = 0.3,
+                    const Grid *easeGiven = nullptr, Grid *easeMade = nullptr);
 // All of it: a mosaic in, the cleaned mosaic out.
-Grid cleanedMosaic(const Grid &mosaic, const RawFrame &frame, const NoiseModel &noise);
+// easeGiven, easeMade: as columnsQuick() has them.
+Grid cleanedMosaic(const Grid &mosaic, const RawFrame &frame, const NoiseModel &noise, const Grid *easeGiven = nullptr, Grid *easeMade = nullptr);
 // The noise put on a mosaic again: what the sensor would have made of that light. seed: which draw.
 Grid renoised(const Grid &mosaic, const NoiseModel &noise, quint32 seed);
 

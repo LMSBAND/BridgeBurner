@@ -506,6 +506,16 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
             m_exportsTab = tab;
     }
     tabs->addStretch();
+    // Every photo that is shown (what the tab and the search let through), kept or culled at once.
+    QPushButton *keepAll = button(tr("Keep All"), "success"), *cullAll = button(tr("Cull All"), "danger");
+    keepAll->setObjectName("keepAll");
+    cullAll->setObjectName("cullAll");
+    keepAll->setToolTip(tr("Keeps every photo shown below: what the tab and the search let through"));
+    cullAll->setToolTip(tr("Culls every photo shown below: what the tab and the search let through"));
+    tabs->addWidget(keepAll);
+    tabs->addWidget(cullAll);
+    connect(keepAll, &QPushButton::clicked, this, [this] { markShown(false); });
+    connect(cullAll, &QPushButton::clicked, this, [this] { markShown(true); });
     m_search = new QLineEdit;
     m_search->setObjectName("search");
     m_search->setPlaceholderText(tr("Search by name (Ctrl+F)"));
@@ -549,6 +559,7 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
         // (the grid is behind the lightbox, and is shown again as the filter has it when that closes)
         m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));
         m_kept->setText(tr("%1 kept").arg(m_project.keptCount()));
+        emit marked();
     });
     connect(m_lightbox, &Lightbox::exported, this, [this] {
         m_project.load();
@@ -673,6 +684,55 @@ void DetailPage::mark(int row, bool culled)
     else
         m_toaster->show(tr("Failed to update file"), "error");
     show();
+    emit marked();
+}
+
+void DetailPage::markShown(bool culled)
+{
+    QStringList names, others;      // every photo shown; and those of them that are marked the other way now
+    for (const FileInfo &f : m_model->files()) {
+        if (f.isExport)
+            continue;
+        names << f.filename;
+        if (culled ? f.kept : f.culled)
+            others << f.filename;
+    }
+    if (names.isEmpty()) {
+        m_toaster->show(tr("No photos are shown to mark"), "info");
+        return;
+    }
+    // What was already decided the other way is not undone without asking.
+    if (!others.isEmpty()) {
+        QMessageBox box(this);
+        box.setWindowTitle(culled ? tr("Cull All") : tr("Keep All"));
+        box.setText(culled ? tr("%1 of the %2 photos shown are kept. Cull those too?").arg(others.size()).arg(names.size())
+                           : tr("%1 of the %2 photos shown are culled. Keep those too?").arg(others.size()).arg(names.size()));
+        QPushButton *all = box.addButton(culled ? tr("Cull all %1").arg(names.size()) : tr("Keep all %1").arg(names.size()), QMessageBox::AcceptRole);
+        QPushButton *rest = names.size() > others.size()
+                                ? box.addButton(tr("Only the other %1").arg(names.size() - others.size()), QMessageBox::ActionRole) : nullptr;
+        box.addButton(QMessageBox::Cancel);
+        all->setObjectName("markAll");
+        if (rest)
+            rest->setObjectName("markRest");
+        box.exec();
+        if (box.clickedButton() == rest && rest) {
+            const QSet<QString> skip(others.begin(), others.end());
+            QStringList fewer;
+            for (const QString &name : names) {
+                if (!skip.contains(name))
+                    fewer << name;
+            }
+            names = fewer;
+        } else if (box.clickedButton() != all) {
+            return;
+        }
+    }
+    if (m_project.markAll(names, culled))
+        m_toaster->show(culled ? tr("Culled %n photo(s)", nullptr, names.size()) : tr("Kept %n photo(s)", nullptr, names.size()), culled ? "error" : "success");
+    else
+        m_toaster->show(tr("Failed to update the photos"), "error");
+    show();
+    emit marked();
 }
 
 void DetailPage::deleteCulled()
@@ -777,7 +837,7 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     box->addSpacing(16);
     box->addWidget(label(tr("Clean in the Background"), "h3"));
     auto *behind = new QHBoxLayout;
-    m_background = new QCheckBox(tr("Clean the RAW files of the open project taken at"));
+    m_background = new QCheckBox(tr("Clean the kept RAW files of the open project taken at"));
     m_background->setObjectName("backgroundClean");
     behind->addWidget(m_background);
     m_backgroundIso = dropdown();
@@ -787,9 +847,10 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     behind->addWidget(m_backgroundIso);
     behind->addStretch();
     box->addLayout(behind);
-    QLabel *behindHelp = label(tr("While a project is open, its noisy photos are cleaned one after another without being asked, and kept so: "
-                                  "come to later, they are clean already. It uses the whole processor while it works, gives way to a cleaning "
-                                  "you ask for, and each cleaned file takes a couple of times the RAW file's size in the project's folder."), "help");
+    QLabel *behindHelp = label(tr("While a project is open, the photos you have kept that are noisy are cleaned one after another without being "
+                                  "asked: come to later, they are clean already. Culled photos, and those you have not decided on, are left alone. "
+                                  "It uses the whole processor while it works, gives way to a cleaning you ask for, and each cleaned file takes a "
+                                  "couple of times the RAW file's size in the project's folder."), "help");
     behindHelp->setWordWrap(true);
     box->addWidget(behindHelp);
     connect(m_background, &QCheckBox::toggled, this, [this](bool on) {
@@ -916,12 +977,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     head->addStretch(1);
     m_navProjects = button(tr("Projects"), "nav");
     m_navImport = button(tr("Import"), "nav");
-    m_navSettings = button(tr("Settings"), "nav");
+    QPushButton *settings = button(tr("Settings"), "nav");
+    settings->setObjectName("settingsButton");
     QPushButton *help = button(tr("Help"), "nav"), *notice = button(tr("Notice"), "nav");
-    for (QPushButton *b : {m_navProjects, m_navImport, m_navSettings}) {
+    for (QPushButton *b : {m_navProjects, m_navImport}) {
         b->setCheckable(true);
         head->addWidget(b);
     }
+    head->addWidget(settings);
     head->addWidget(help);
     head->addWidget(notice);
     box->addWidget(header);
@@ -943,13 +1006,38 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_projects = new ProjectsPage(m_toaster);
     m_detail = new DetailPage(m_loader, m_toaster, m_lightbox);
     m_import = new ImportPage(m_loader, m_toaster);
+    // The settings are not a place to go to: like Help, they come up over wherever one is, and
+    // going away from them leaves that as it was.
     m_settings = new SettingsPage(m_loader, m_toaster);
-    for (QWidget *page : QVector<QWidget *>{m_projects, m_detail, m_import, m_settings})
+    m_settingsDialog = new QDialog(this);
+    m_settingsDialog->setObjectName("settingsDialog");
+    m_settingsDialog->setWindowTitle(tr("Bridge Burner Settings"));
+    m_settingsDialog->resize(820, 720);
+    {
+        auto *inside = new QVBoxLayout(m_settingsDialog);
+        inside->setContentsMargins(3, 3, 3, 12);
+        inside->addWidget(m_settings, 1);
+        QPushButton *close = button(tr("Close"), "primary");
+        close->setObjectName("settingsClose");
+        inside->addWidget(close, 0, Qt::AlignCenter);
+        connect(close, &QPushButton::clicked, m_settingsDialog, &QDialog::accept);
+    }
+    for (QWidget *page : QVector<QWidget *>{m_projects, m_detail, m_import})
         m_stack->addWidget(page);
 
-    connect(m_navProjects, &QPushButton::clicked, this, [this] { showView("projects"); });
+    // Projects, from Import, goes back to where one was: the project that was open, as it was
+    // left, if one was; from the project itself it goes to the list of them.
+    connect(m_navProjects, &QPushButton::clicked, this, [this] {
+        if (m_stack->currentWidget() == m_import && m_cameFrom == "detail" && m_detail->isOpen()) {
+            m_detail->refresh();        // (something may have been imported into it)
+            showView("detail");
+        } else {
+            showView("projects");
+        }
+    });
     connect(m_navImport, &QPushButton::clicked, this, [this] { showView("import"); });
-    connect(m_navSettings, &QPushButton::clicked, this, [this] { showView("settings"); });
+    connect(settings, &QPushButton::clicked, this, &MainWindow::showSettings);
+    connect(m_detail, &DetailPage::marked, m_cleaner, &BackgroundCleaner::marksChanged);
     connect(help, &QPushButton::clicked, this, &MainWindow::showHelp);
     connect(notice, &QPushButton::clicked, this, &MainWindow::showNotice);
     connect(m_projects, &ProjectsPage::opened, this, &MainWindow::openProject);
@@ -974,19 +1062,23 @@ void MainWindow::showView(const QString &view)
     m_lightbox->shut();
     m_navProjects->setChecked(view == "projects" || view == "detail");
     m_navImport->setChecked(view == "import");
-    m_navSettings->setChecked(view == "settings");
     if (view == "projects") {
         m_projects->reload();
         m_stack->setCurrentWidget(m_projects);
     } else if (view == "detail") {
         m_stack->setCurrentWidget(m_detail);
     } else if (view == "import") {
+        if (m_stack->currentWidget() != m_import)
+            m_cameFrom = m_stack->currentWidget() == m_detail ? "detail" : "projects";
         m_import->shown();
         m_stack->setCurrentWidget(m_import);
-    } else {
-        m_settings->reload();
-        m_stack->setCurrentWidget(m_settings);
     }
+}
+
+void MainWindow::showSettings()
+{
+    m_settings->reload();
+    m_settingsDialog->open();       // (over the window, which stays as it is behind it)
 }
 
 void MainWindow::openProject(const QString &path)

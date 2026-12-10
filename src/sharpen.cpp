@@ -51,31 +51,44 @@ Grid squared(const Grid &a)
 
 }  // namespace
 
-Grid gaussian(const Grid &x, double sigma)
+namespace {
+
+// x blurred into out. `down` is somewhere to work, the same size: a picture's worth of memory
+// asked for afresh for every blur costs more than the blur does.
+void gaussianInto(const Grid &x, double sigma, Grid &out, Grid &down)
 {
     const int r = int(4.0 * sigma + 0.5);
-    std::vector<double> k(size_t(2 * r + 1));
-    double sum = 0;
-    for (int i = -r; i <= r; ++i)
-        sum += k[size_t(i + r)] = std::exp(-0.5 * i * i / (sigma * sigma));
-    for (double &v : k)
-        v /= sum;
+    std::vector<float> k(size_t(2 * r + 1));
+    {
+        std::vector<double> exact(k.size());
+        double sum = 0;
+        for (int i = -r; i <= r; ++i)
+            sum += exact[size_t(i + r)] = std::exp(-0.5 * i * i / (sigma * sigma));
+        for (size_t i = 0; i < k.size(); ++i)
+            k[i] = float(exact[i] / sum);
+    }
     const int w = x.w, h = x.h;
-    Grid down(w, h), out(w, h);
+    if (down.w != w || down.h != h)
+        down = Grid(w, h);
+    if (out.w != w || out.h != h)
+        out = Grid(w, h);
+    // Each way, a row is built up a weight at a time: the whole row times the one weight, which
+    // the processor does several places at once.
     // down the columns
     shareOut(h, [&](int from, int to) {
-        std::vector<double> acc(static_cast<size_t>(w));
         for (int y = from; y < to; ++y) {
-            std::fill(acc.begin(), acc.end(), 0.0);
+            float *__restrict dst = down.row(y);
             for (int i = -r; i <= r; ++i) {
-                const float *src = x.row(mirroredTwice(y + i, h));
-                const double weight = k[size_t(i + r)];
-                for (int c = 0; c < w; ++c)
-                    acc[size_t(c)] += weight * src[c];
+                const float *__restrict src = x.row(mirroredTwice(y + i, h));
+                const float weight = k[size_t(i + r)];
+                if (i == -r) {
+                    for (int c = 0; c < w; ++c)
+                        dst[c] = weight * src[c];
+                } else {
+                    for (int c = 0; c < w; ++c)
+                        dst[c] += weight * src[c];
+                }
             }
-            float *dst = down.row(y);
-            for (int c = 0; c < w; ++c)
-                dst[c] = float(acc[size_t(c)]);
         }
     });
     // along the rows
@@ -85,24 +98,30 @@ Grid gaussian(const Grid &x, double sigma)
             const float *src = down.row(y);
             for (int c = -r; c < w + r; ++c)
                 line[size_t(c + r)] = src[mirroredTwice(c, w)];
-            float *dst = out.row(y);
-            for (int c = 0; c < w; ++c) {
-                double acc = 0;
-                const float *at = line.data() + c;
-                for (int i = 0; i <= 2 * r; ++i)
-                    acc += k[size_t(i)] * at[i];
-                dst[c] = float(acc);
+            float *__restrict dst = out.row(y);
+            for (int i = 0; i <= 2 * r; ++i) {
+                const float *__restrict at = line.data() + i;
+                const float weight = k[size_t(i)];
+                if (i == 0) {
+                    for (int c = 0; c < w; ++c)
+                        dst[c] = weight * at[c];
+                } else {
+                    for (int c = 0; c < w; ++c)
+                        dst[c] += weight * at[c];
+                }
             }
         }
     });
-    return out;
 }
 
-Grid boxMean(const Grid &x, int r)
+// The mean of x over squares of 2 r + 1 into out; `along` is somewhere to work.
+void boxMeanInto(const Grid &x, int r, Grid &out, std::vector<double> &along)
 {
     const int w = x.w, h = x.h, n = 2 * r + 1;
     // along the rows, kept exact
-    std::vector<double> along(size_t(w) * size_t(h));
+    along.resize(size_t(w) * size_t(h));
+    if (out.w != w || out.h != h)
+        out = Grid(w, h);
     shareOut(h, [&](int from, int to) {
         for (int y = from; y < to; ++y) {
             const float *src = x.row(y);
@@ -118,7 +137,6 @@ Grid boxMean(const Grid &x, int r)
         }
     });
     // down the columns, a stretch of columns to a thread
-    Grid out(w, h);
     const double each = 1.0 / (double(n) * n);
     shareOut(w, [&](int from, int to) {
         std::vector<double> s(size_t(to - from), 0.0);
@@ -139,6 +157,22 @@ Grid boxMean(const Grid &x, int r)
                 dst[c] = float(s[size_t(c - from)] * each);
         }
     });
+}
+
+}  // namespace
+
+Grid gaussian(const Grid &x, double sigma)
+{
+    Grid out, down;
+    gaussianInto(x, sigma, out, down);
+    return out;
+}
+
+Grid boxMean(const Grid &x, int r)
+{
+    Grid out;
+    std::vector<double> along;
+    boxMeanInto(x, r, out, along);
     return out;
 }
 
@@ -308,15 +342,15 @@ Grid richardsonLucy(const Grid &L, double sigma, int rounds)
     for (size_t i = 0; i < L.v.size(); ++i)
         y.v[i] = std::max(L.v[i], floor);
     x = y;
-    Grid ratio(L.w, L.h);
+    Grid ratio(L.w, L.h), blurred, correction, work;
     for (int round = 0; round < rounds; ++round) {
         // what picture, blurred, would give this one?
-        const Grid blurred = gaussian(x, sigma);
+        gaussianInto(x, sigma, blurred, work);
         shareOut(L.h, [&](int from, int to) {
             for (size_t i = size_t(from) * L.w, end = size_t(to) * L.w; i < end; ++i)
                 ratio.v[i] = y.v[i] / std::max(blurred.v[i], floor);
         });
-        const Grid correction = gaussian(ratio, sigma);
+        gaussianInto(ratio, sigma, correction, work);
         shareOut(L.h, [&](int from, int to) {
             for (size_t i = size_t(from) * L.w, end = size_t(to) * L.w; i < end; ++i)
                 x.v[i] *= correction.v[i];
@@ -334,18 +368,35 @@ Grid sharpened(const Grid &L, double sigma, const std::vector<const Grid *> &wro
     std::vector<Grid> before(whole.size()), after(whole.size());
     for (size_t i = 0; i < whole.size(); ++i)
         before[i] = *whole[i];
-    Grid out = L;
+    Grid out = L, v(L.w, L.h), part, there, band(L.w, L.h), work;
+    std::vector<double> along;
+    // what one picture has at this scale, squared: what the blur before kept of it and this one does not
+    const auto bandOf = [&](size_t i) {
+        const Grid &b = before[i], &a = after[i];
+        shareOut(L.h, [&](int from, int to) {
+            for (size_t k = size_t(from) * L.w, end = size_t(to) * L.w; k < end; ++k) {
+                const float d = b.v[k] - a.v[k];
+                band.v[k] = d * d;
+            }
+        });
+    };
     for (int j = 0; j < kRungs; ++j) {
+        // (a blur of the blur before: two Gaussians one after the other are one, whose sigma squared is the two's added)
+        const double more = std::sqrt(kLadder[j] * kLadder[j] - (j > 0 ? kLadder[j - 1] * kLadder[j - 1] : 0.0));
         for (size_t i = 0; i < whole.size(); ++i)
-            after[i] = gaussian(*whole[i], kLadder[j]);
+            gaussianInto(before[i], more, after[i], work);
         const int r = std::max(2, int(std::ceil(2.5 * kLadder[j])));
-        Grid v(L.w, L.h, 0.0f);                                 // what is wrong there at this scale
+        std::fill(v.v.begin(), v.v.end(), 0.0f);                // what is wrong there at this scale
         for (size_t i = 2; i < whole.size(); ++i) {
-            const Grid part = boxMean(squared(less(before[i], after[i])), 2 * r);
-            for (size_t k = 0; k < v.v.size(); ++k)
-                v.v[k] += part.v[k];
+            bandOf(i);
+            boxMeanInto(band, 2 * r, part, along);
+            shareOut(L.h, [&](int from, int to) {
+                for (size_t k = size_t(from) * L.w, end = size_t(to) * L.w; k < end; ++k)
+                    v.v[k] += part.v[k];
+            });
         }
-        const Grid there = boxMean(squared(less(before[1], after[1])), r);      // what is there at this scale
+        bandOf(1);
+        boxMeanInto(band, r, there, along);                     // what is there at this scale
         const Grid &a0 = before[0], &a1 = after[0];
         shareOut(L.h, [&](int from, int to) {
             for (size_t k = size_t(from) * L.w, end = size_t(to) * L.w; k < end; ++k) {

@@ -10,10 +10,14 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QLabel>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
@@ -21,6 +25,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 namespace bb {
 
@@ -53,8 +58,10 @@ std::shared_ptr<SmallRaw> readSmall(const QString &file, Brightness mode)
 // The sliders, in the order they are shown: each from -100 to 100.
 const char *const kSliderNames[] = {QT_TRANSLATE_NOOP("bb::Lightbox", "Exposure"), QT_TRANSLATE_NOOP("bb::Lightbox", "Contrast"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Highlights"), QT_TRANSLATE_NOOP("bb::Lightbox", "Shadows"),
+                                    QT_TRANSLATE_NOOP("bb::Lightbox", "Vignette"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Warmth"), QT_TRANSLATE_NOOP("bb::Lightbox", "Tint"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Vibrance"), QT_TRANSLATE_NOOP("bb::Lightbox", "Saturation")};
+const int kFirstOfColour = 5;       // (the sliders before it are the light's)
 }  // namespace
 
 Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(parent), m_loader(loader), m_toaster(toaster)
@@ -88,11 +95,16 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_adjust = button(tr("Adjust (A)"));
     m_adjust->setCheckable(true);
     m_adjust->setToolTip(tr("Light and colour for this RAW file, and its cleaning: what Quick JPG then makes of it"));
+    m_magnify = button(tr("Magnify (Z)"));
+    m_magnify->setObjectName("magnify");
+    m_magnify->setCheckable(true);
+    m_magnify->setToolTip(tr("A magnifying glass under the pointer: the photo's own dots, one to each of the screen's. The wheel makes them larger."));
     m_play = button(tr("Play (P)"), "primary");
     m_cull->setCheckable(true);
     m_keep->setCheckable(true);
-    for (QPushButton *b : {m_cull, m_keep, m_gimp, m_darktable, m_quick, m_adjust, m_play})
+    for (QPushButton *b : {m_cull, m_keep, m_gimp, m_darktable, m_quick, m_adjust, m_magnify, m_play})
         row->addWidget(b);
+    setMouseTracking(true);
 
     connect(m_close, &QPushButton::clicked, this, &Lightbox::shut);
     connect(m_prev, &QPushButton::clicked, this, [this] { step(-1); });
@@ -104,6 +116,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     connect(m_quick, &QPushButton::clicked, this, &Lightbox::quickJpg);
     connect(m_play, &QPushButton::clicked, this, &Lightbox::play);
     connect(m_adjust, &QPushButton::clicked, this, [this](bool on) { adjust(on); });
+    connect(m_magnify, &QPushButton::clicked, this, [this](bool on) { magnify(on); });
 
     // The sliders: a panel down the right, out only when asked for and only for a RAW file.
     m_panel = new QWidget(this);
@@ -114,7 +127,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     column->setContentsMargins(12, 10, 12, 12);
     column->setSpacing(2);
     for (int i = 0; i < Sliders; ++i) {
-        if (i == 0 || i == 4) {
+        if (i == 0 || i == kFirstOfColour) {
             QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
             heading->setStyleSheet("color: " + scheme().accent + "; font-weight: bold; padding-top: 6px;");
             column->addWidget(heading);
@@ -222,6 +235,10 @@ void Lightbox::shut()
     m_beforeImage = QImage();
     m_beforeOf.clear();
     m_adjusted = QImage();
+    m_whole = QImage();
+    m_wholeOf.clear();
+    m_plainWhole.reset();
+    m_plainWholeOf.clear();
     dropClean();
     emit closed();
 }
@@ -262,6 +279,7 @@ void Lightbox::showCurrent()
     m_adjust->setVisible(raw);
     m_panel->setVisible(raw && m_adjust->isChecked());
     m_play->setVisible(video);
+    m_magnify->setVisible(photo && !video);
     m_cull->setVisible(!f.isExport);       // exports are not culled
     m_keep->setVisible(!f.isExport);
     m_cull->setChecked(f.culled);
@@ -292,6 +310,12 @@ void Lightbox::showCurrent()
     if (m_plainOf != f.filepath) {
         m_plain.reset();
         m_plainOf.clear();
+    }
+    if (m_plainWholeOf != f.filepath) {
+        m_plainWhole.reset();
+        m_plainWholeOf.clear();
+        m_whole = QImage();     // (the last photo's: the glass shows this one's, soft, until its own is here)
+        m_wholeOf.clear();
     }
     m_beforeOn = false;         // (each photo is come to as it now is)
     m_before->setChecked(false);
@@ -346,6 +370,30 @@ void Lightbox::quickJpg()
     if (!f.canThumbnail || f.isExport)
         return;
     keepLook();
+    // One of this photo is in Exports already: in its place, or beside it? (Asked once: an
+    // export that then waits for the cleaning does not ask again when that is done.)
+    if (m_exportAs.isEmpty()) {
+        QString as = m_project->quickJpgPath(f.filepath);
+        if (QFile::exists(as)) {
+            QMessageBox box(this);
+            box.setWindowTitle(tr("Quick JPG"));
+            box.setText(tr("%1 is in Exports already.").arg(QFileInfo(as).fileName()));
+            box.setInformativeText(tr("Replace it, or keep it and put this one beside it as %1?")
+                                       .arg(QFileInfo(m_project->quickJpgPath(f.filepath, true)).fileName()));
+            QPushButton *replace = box.addButton(tr("Replace It"), QMessageBox::AcceptRole);
+            QPushButton *both = box.addButton(tr("Keep Both"), QMessageBox::ActionRole);
+            box.addButton(QMessageBox::Cancel);
+            replace->setObjectName("exportReplace");
+            both->setObjectName("exportBoth");
+            box.setDefaultButton(replace);
+            box.exec();
+            if (box.clickedButton() == both)
+                as = m_project->quickJpgPath(f.filepath, true);
+            else if (box.clickedButton() != replace)
+                return;
+        }
+        m_exportAs = as;
+    }
     const bool raw = f.type == FileType::Raw;
     if (raw && m_cleanOf == f.filepath && cleaningNow()) {
         m_saveWhenClean = true;         // it is being cleaned now: exported when that is done
@@ -353,12 +401,14 @@ void Lightbox::quickJpg()
         return;
     }
     m_busy = true;
+    const QString as = m_exportAs;
+    m_exportAs.clear();
     const std::shared_ptr<CleanedLight> held = raw && m_cleanOf == f.filepath ? m_cleaned : nullptr;
     m_toaster->show(tr("Exporting %1...").arg(f.filename), "info");
     const Project project(m_project->path());
     auto out = std::make_shared<QString>();
     auto error = std::make_shared<QString>();
-    m_loader->run(this, [=] { *out = project.quickJpg(f.filepath, error.get(), held.get()); }, [=] {
+    m_loader->run(this, [=] { *out = project.quickJpg(f.filepath, error.get(), held.get(), as); }, [=] {
         m_busy = false;
         if (out->isEmpty()) {
             m_toaster->show(error->isEmpty() ? tr("Quick JPG failed") : *error, "error");
@@ -418,7 +468,7 @@ void Lightbox::adjust(bool on)
 Look Lightbox::slidersLook() const
 {
     Look l;
-    double *to[Sliders] = {&l.exposure, &l.contrast, &l.highlights, &l.shadows, &l.warmth, &l.tint, &l.vibrance, &l.saturation};
+    double *to[Sliders] = {&l.exposure, &l.contrast, &l.highlights, &l.shadows, &l.vignette, &l.warmth, &l.tint, &l.vibrance, &l.saturation};
     for (int i = 0; i < Sliders; ++i)
         *to[i] = m_sliders[i]->value() / (i == 0 ? 50.0 : 100.0);      // exposure: two stops either way
     return l;
@@ -426,7 +476,7 @@ Look Lightbox::slidersLook() const
 
 void Lightbox::slidersTo(const Look &l)
 {
-    const double from[Sliders] = {l.exposure, l.contrast, l.highlights, l.shadows, l.warmth, l.tint, l.vibrance, l.saturation};
+    const double from[Sliders] = {l.exposure, l.contrast, l.highlights, l.shadows, l.vignette, l.warmth, l.tint, l.vibrance, l.saturation};
     for (int i = 0; i < Sliders; ++i) {
         const QSignalBlocker quiet(m_sliders[i]);
         m_sliders[i]->setValue(qRound(from[i] * (i == 0 ? 50.0 : 100.0)));
@@ -543,6 +593,7 @@ void Lightbox::dropClean()
     m_cleaned.reset();
     m_cleanOf.clear();
     m_saveWhenClean = false;
+    m_exportAs.clear();
     if (!m_files.isEmpty())
         cleanState();
 }
@@ -758,6 +809,7 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
     case Qt::Key_C: clean(); break;
     case Qt::Key_A: adjust(!m_adjust->isChecked()); break;
     case Qt::Key_B: before(!m_beforeOn); break;
+    case Qt::Key_Z: magnify(!m_loupe); break;
     case Qt::Key_P:
     case Qt::Key_Return:
     case Qt::Key_Enter: play(); break;
@@ -796,6 +848,107 @@ void Lightbox::mousePressEvent(QMouseEvent *event)
         shut();
     else if (photo.contains(event->pos()) && !m_files.isEmpty() && m_files[m_index].type == FileType::Video)
         play();         // a click on a video's still plays it
+}
+
+// ---- the magnifying glass -----------------------------------------------------------------
+
+void Lightbox::magnify(bool on)
+{
+    const bool can = !m_files.isEmpty() && m_files[m_index].canThumbnail && m_files[m_index].type != FileType::Video;
+    m_loupe = on && can;
+    m_magnify->setChecked(m_loupe);
+    setCursor(m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
+    if (!m_loupe) {
+        m_whole = QImage();         // (it is large: not kept for a glass that is put away)
+        m_wholeOf.clear();
+        m_plainWhole.reset();
+        m_plainWholeOf.clear();
+    }
+    update();
+}
+
+QString Lightbox::wholeKey() const
+{
+    if (m_files.isEmpty())
+        return QString();
+    const FileInfo &f = m_files[m_index];
+    if (f.type != FileType::Raw || f.isExport)
+        return f.filepath;
+    const bool asItWas = m_beforeOn && showsAdjusted(), cleaned = !asItWas && m_cleaned && m_cleanOf == f.filepath;
+    const Look look = asItWas ? Look() : m_panel->isVisible() ? slidersLook() : m_project->look(f.filepath);
+    return f.filepath + (cleaned ? QStringLiteral("\ncleaned\n") : QStringLiteral("\nas it is\n"))
+           + QString::fromUtf8(QJsonDocument(look.toJson()).toJson(QJsonDocument::Compact));
+}
+
+// The whole picture: for a photo that is not a RAW file, the file; for a RAW file, its light
+// (cleaned, if that is what is shown) developed whole with the Look that is on the screen.
+// One at a time: a slider that is being moved asks again when the last one is done.
+void Lightbox::askWhole()
+{
+    if (!m_loupe || m_wholeBusy || m_files.isEmpty())
+        return;
+    const FileInfo &f = m_files[m_index];
+    const QString file = f.filepath, key = wholeKey();
+    if (key == m_wholeOf || !f.canThumbnail || f.type == FileType::Video)
+        return;
+    m_wholeBusy = true;
+    auto image = std::make_shared<QImage>();
+    auto plain = std::make_shared<std::shared_ptr<CleanedLight>>(m_plainWholeOf == file ? m_plainWhole : nullptr);
+    std::function<void()> work;
+    if (f.type != FileType::Raw || f.isExport) {
+        work = [=] { *image = loadImage(file, 0); };
+    } else {
+        const bool asItWas = m_beforeOn && showsAdjusted();
+        const std::shared_ptr<CleanedLight> cleaned = !asItWas && m_cleaned && m_cleanOf == file ? m_cleaned : nullptr;
+        const Look look = asItWas ? Look() : m_panel->isVisible() ? slidersLook() : m_project->look(file);
+        const Brightness mode = cleanBrightness();
+        work = [=] {
+            std::shared_ptr<CleanedLight> light = cleaned;
+            if (!light) {
+                if (!*plain)
+                    *plain = std::make_shared<CleanedLight>(plainLight(file, mode));
+                light = *plain;
+            }
+            if (!light->isNull())
+                *image = developed(light->srgb, light->frame, light->gain, look);
+        };
+    }
+    m_loader->run(this, work, [=] {
+        m_wholeBusy = false;
+        if (!m_loupe || currentFile() != file)
+            return;         // (put away, or another photo turned to: that one asks for its own)
+        if (*plain) {
+            m_plainWhole = *plain;
+            m_plainWholeOf = file;
+        }
+        m_whole = *image;
+        m_wholeOf = key;    // (a null one too: a file that cannot be read whole is not asked for over and over)
+        update();           // (and if the sliders have moved on meanwhile, painting it asks again)
+    });
+}
+
+void Lightbox::mouseMoveEvent(QMouseEvent *event)
+{
+    m_pointer = event->pos();
+    if (m_loupe)
+        update();
+}
+
+void Lightbox::leaveEvent(QEvent *)
+{
+    m_pointer = QPoint(-1, -1);
+    if (m_loupe)
+        update();
+}
+
+void Lightbox::wheelEvent(QWheelEvent *event)
+{
+    if (!m_loupe || event->angleDelta().y() == 0) {
+        event->ignore();
+        return;
+    }
+    m_zoom = qBound(1, m_zoom + (event->angleDelta().y() > 0 ? 1 : -1), 6);
+    update();
 }
 
 QRect Lightbox::pictureArea() const
@@ -904,9 +1057,53 @@ void Lightbox::paintEvent(QPaintEvent *)
         p.setPen(QColor(scheme().mark));
         p.drawText(box, Qt::AlignCenter, text);
     }
-    if (f.culled) {
-        p.setPen(QPen(QColor(colour::danger), 4));
+    // What was said of it is round it: red for culled, green for kept.
+    if (f.culled || f.kept) {
+        p.setPen(QPen(QColor(f.culled ? colour::danger : colour::lime), 4));
+        p.setBrush(Qt::NoBrush);
         p.drawRect(QRect(area.center() - QPoint(size.width() / 2, size.height() / 2), size).adjusted(-3, -3, 2, 2));
+    }
+    // The magnifying glass: round the pointer, the place under it and those about it, from the
+    // whole picture, each as large as m_zoom of the screen's dots. Until the whole picture is
+    // here it is what is on the screen made larger, which is soft, and says so.
+    if (m_loupe && !video && at.contains(m_pointer)) {
+        askWhole();
+        const bool whole = m_wholeOf == wholeKey() && !m_whole.isNull();
+        const int r = qBound(90, qMin(width(), height()) / 5, 220);
+        const QRect glass(m_pointer - QPoint(r, r), QSize(2 * r, 2 * r));
+        const double u = (m_pointer.x() - at.left() + 0.5) / at.width(), v = (m_pointer.y() - at.top() + 0.5) / at.height();
+        QPainterPath round;
+        round.addEllipse(glass);
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setClipPath(round);
+        p.fillRect(glass, Qt::black);
+        if (whole) {
+            // (so many of the picture's places across the glass: one to m_zoom of the screen's own dots)
+            const double across = 2.0 * r * dpr / m_zoom;
+            const QRectF from(u * m_whole.width() - across / 2, v * m_whole.height() - across / 2, across, across);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            p.drawImage(QRectF(glass), m_whole, from);
+        } else {
+            const double across = 2.0 * r * dpr / (2.0 * m_zoom);
+            const QRectF from(u * m_fitted.width() - across / 2, v * m_fitted.height() - across / 2, across, across);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.drawPixmap(QRectF(glass), m_fitted, from);
+        }
+        p.setClipping(false);
+        p.setPen(QPen(QColor(scheme().accent), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(glass);
+        QFont tag = font();
+        tag.setPixelSize(12);
+        tag.setBold(true);
+        p.setFont(tag);
+        const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
+        const QRect box(glass.center().x() - (p.fontMetrics().horizontalAdvance(text) + 14) / 2, glass.bottom() + 6, p.fontMetrics().horizontalAdvance(text) + 14, 20);
+        p.fillRect(box, QColor(0, 0, 0, 200));
+        p.setPen(QColor(scheme().mark));
+        p.drawText(box, Qt::AlignCenter, text);
+        p.restore();
     }
 }
 

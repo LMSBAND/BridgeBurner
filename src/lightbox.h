@@ -46,6 +46,8 @@ public:
     bool isOpen() const { return isVisible(); }
     void reload();      // the photo again: it may have been edited in darktable meanwhile
     QString currentFile() const { return m_files.value(m_index).filepath; }
+    bool magnifying() const { return m_loupe; }
+    QSize magnifiedFrom() const { return m_wholeOf.isEmpty() ? QSize() : m_whole.size(); }     // the whole picture the glass shows a piece of, once it is here
 
 signals:
     void changed();         // a photo was culled or kept
@@ -58,6 +60,9 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void leaveEvent(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
@@ -74,6 +79,9 @@ private:
     void dropClean();
     void cleanState();          // what the panel says of the cleaning, and what its button does
     void before(bool on);       // the photo as it was, shown in place of what was made of it
+    void magnify(bool on);      // the magnifying glass: under the pointer, the photo's own places, one to a screen's dot (or more)
+    QString wholeKey() const;   // which whole picture the glass wants now: the file, cleaned or not, and with what Look
+    void askWhole();            // ...asked for, if it is not here and not on its way
     bool showsAdjusted() const; // what is shown is the picture made here (cleaned, or with the sliders' Look), not the camera's
     bool cleaningNow() const;
     enum { Behind = 2, Ahead = 3 };     // how many photos either side of the one shown are kept read
@@ -106,8 +114,8 @@ private:
     QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_play;
     QWidget *m_actions;
 
-    enum { Sliders = 8 };
-    QPushButton *m_adjust, *m_cleanButton, *m_before;
+    enum { Sliders = 9 };
+    QPushButton *m_adjust, *m_cleanButton, *m_before, *m_magnify;
     QWidget *m_panel;
     QSlider *m_sliders[Sliders];
     QLabel *m_values[Sliders];
@@ -124,11 +132,20 @@ private:
     QString m_cleanOf;                          // the file that is being cleaned, or was
     std::shared_ptr<std::atomic_bool> m_cleanStop;
     bool m_saveWhenClean = false;               // a Quick JPG was asked for while it was still being cleaned
+    QString m_exportAs;                         // ...and where it was said to go (asked once, when it was asked for)
     std::shared_ptr<SmallRaw> m_plain;          // the shown RAW file as it is (not cleaned), small (m_plainOf says which)
     QString m_plainOf;
     bool m_beforeOn = false;                    // the photo as it was is what is shown
     QImage m_beforeImage;                       // ...this (m_beforeOf says of which)
     QString m_beforeOf;
+    bool m_loupe = false;                       // the magnifying glass is out
+    int m_zoom = 1;                             // screen dots to one of the photo's places
+    QPoint m_pointer = QPoint(-1, -1);          // where the pointer is (-1: not over the lightbox)
+    QImage m_whole;                             // the picture shown, whole: every place the file has (m_wholeOf says which, as wholeKey() does)
+    QString m_wholeOf;
+    bool m_wholeBusy = false;                   // one is being made
+    std::shared_ptr<CleanedLight> m_plainWhole; // the shown RAW file's light as it is, whole (m_plainWholeOf says which)
+    QString m_plainWholeOf;
 };
 
 }  // namespace bb

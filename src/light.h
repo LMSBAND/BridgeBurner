@@ -10,6 +10,8 @@
 //   saturation    gain on colour
 //   vibrance      upward compression of colour: the quiet colours are brought
 //                 up, the loud ones left nearly alone
+//   vignette      gain that falls away from the middle of the frame (or, turned
+//                 down, rises): the corners two stops darker at the most
 //
 // The compressors do not work from each sample's own level: that would flatten
 // the picture's detail along with its light. They are keyed, as LMS's are, by a
@@ -34,6 +36,7 @@ struct Look {
     double contrast = 0, highlights = 0, shadows = 0;   // each -1 to 1; 0 leaves it alone
     double warmth = 0, tint = 0;                        // -1 (cooler, greener) to 1 (warmer, more magenta)
     double vibrance = 0, saturation = 0;                // -1 to 1
+    double vignette = 0;                                // -1 (the corners lighter) to 1 (darker)
 
     bool isPlain() const;                               // nothing is asked for
     QJsonObject toJson() const;
