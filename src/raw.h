@@ -38,6 +38,11 @@ struct RawFrame {
 // (error then says which). As long as the file takes: not for the window's thread.
 RawFrame readRaw(const QString &path, QString *error = nullptr);
 
+// What a RAW file says of how it was taken (images.h), from what the file says of
+// itself: the picture is not read, so it is quick.
+struct PhotoFacts;
+PhotoFacts rawFacts(const QString &path);
+
 // The ISO a RAW file says it was taken at, from what the file says of itself:
 // the picture is not read, so it is quick. 0: it does not say, or cannot be read.
 float rawIso(const QString &path);

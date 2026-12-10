@@ -12,6 +12,8 @@
 // picture.png: all of it, start to finish, as Bridge Burner does it.
 // a b: the noise to clean with, in place of what is measured (the reference's).
 #include "clean.h"
+#include "config.h"
+#include "raw.h"
 #include "images.h"
 #include "faces.h"
 #include "sharpen.h"
@@ -249,6 +251,14 @@ int main(int argc, char **argv)
             for (const Face &f : faces)
                 std::printf(" | %.0f %.0f %.0f %.2f %d", f.x, f.y, f.size, f.evidence, f.agreeing);
             std::printf("\n");
+        }
+        return 0;
+    }
+    // bb-cleancheck --facts file...: what each file says of how it was taken, as the lightbox says it
+    if (QString::fromLocal8Bit(argv[1]) == "--facts" && argc > 2) {
+        for (int i = 2; i < argc; ++i) {
+            const QString file = QString::fromLocal8Bit(argv[i]);
+            std::printf("%s\n", qPrintable(factsLine(isRawExt(extOf(file)) ? rawFacts(file) : jpegFacts(file), QFileInfo(file).size())));
         }
         return 0;
     }

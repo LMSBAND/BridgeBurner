@@ -3,6 +3,7 @@
 #include "apps.h"
 #include "clean.h"
 #include "images.h"
+#include "raw.h"
 #include "widgets.h"
 
 #include <QDesktopServices>
@@ -77,6 +78,9 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_next = button(QString::fromUtf8("\xE2\x86\x92"), "arrow");
     for (QPushButton *b : {m_close, m_prev, m_next})
         b->setParent(this);
+    m_facts = new QLabel(this);
+    m_facts->setObjectName("facts");
+    m_facts->setStyleSheet("color: #B0B0B0;");
     m_name = new QLabel(this);
     m_counter = new QLabel(this);
     m_name->setStyleSheet("color: #FFFFFF; font-weight: bold;");
@@ -236,6 +240,7 @@ void Lightbox::shut()
     keepLook();
     hide();
     m_had.clear();
+    m_factsOf.clear();
     m_fitted = QPixmap();
     m_small.reset();
     m_smallOf.clear();
@@ -281,6 +286,21 @@ void Lightbox::showCurrent()
     const FileInfo &f = m_files[m_index];
     const bool video = f.type == FileType::Video, photo = f.canThumbnail;
     m_name->setText(f.shown());
+    // How it was taken: read once, off the window's thread (a RAW file on a slow disk takes a moment).
+    m_facts->setProperty("whole", m_factsOf.value(f.filepath));
+    if (photo && !m_factsOf.contains(f.filepath)) {
+        const QString file = f.filepath;
+        const qint64 size = f.size;
+        const bool raw = f.type == FileType::Raw && !f.isExport;
+        auto line = std::make_shared<QString>();
+        m_loader->run(this, [=] { *line = factsLine(raw ? rawFacts(file) : jpegFacts(file), size); }, [=] {
+            m_factsOf.insert(file, *line);
+            if (currentFile() == file) {
+                m_facts->setProperty("whole", *line);
+                arrange();
+            }
+        });
+    }
     m_counter->setText(QStringLiteral("%1 / %2").arg(m_index + 1).arg(m_files.size()));
     m_gimp->setVisible(photo);
     m_darktable->setVisible(photo);
@@ -978,6 +998,12 @@ void Lightbox::arrange()
     m_counter->adjustSize();
     m_name->move(70, infoY);
     m_counter->move(w - 70 - m_counter->width(), infoY);
+    // (the facts take what room there is between the name and the count, and are cut short if that is too little)
+    const int from = m_name->x() + m_name->width() + 18, room = m_counter->x() - 18 - from;
+    const QString whole = m_facts->property("whole").toString();
+    m_facts->setText(room > 60 ? m_facts->fontMetrics().elidedText(whole, Qt::ElideRight, room) : QString());
+    m_facts->setToolTip(whole);
+    m_facts->setGeometry(from, infoY, qMax(0, room), m_name->height());
     const int mid = (16 + infoY) / 2;
     m_prev->setGeometry(12, mid - 40, 46, 80);
     m_next->setGeometry(w - 58, mid - 40, 46, 80);

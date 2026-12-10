@@ -3,6 +3,7 @@
 #include "apps.h"
 #include "config.h"
 
+#include <cmath>
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
@@ -291,6 +292,109 @@ QString exifDate(const QString &jpegPath)
         p += 2 + length;
     }
     return QString();
+}
+
+PhotoFacts jpegFacts(const QString &jpegPath)
+{
+    PhotoFacts facts;
+    {
+        QImageReader reader(jpegPath);
+        const QSize size = reader.size();
+        const bool onSide = reader.transformation() & QImageIOHandler::TransformationRotate90;
+        facts.width = onSide ? size.height() : size.width();
+        facts.height = onSide ? size.width() : size.height();
+    }
+    QFile f(jpegPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return facts;
+    const QByteArray head = f.read(256 * 1024);
+    const uchar *d = reinterpret_cast<const uchar *>(head.constData());
+    const qint64 n = head.size();
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8)
+        return facts;
+    for (qint64 p = 2; p + 4 <= n && d[p] == 0xFF;) {
+        const uchar marker = d[p + 1];
+        const int length = d[p + 2] << 8 | d[p + 3];
+        if (marker == 0xDA || length < 2)
+            break;
+        if (marker == 0xE1 && p + 10 <= n && !std::memcmp(d + p + 4, "Exif\0\0", 6)) {
+            const Tiff tiff(d + p + 10, qMin<qint64>(n - p - 10, length - 8));
+            if (!tiff.ok)
+                return facts;
+            // An entry is its tag, what kind of thing it is, how many, and the thing (or where it is).
+            const auto text = [&tiff](qint64 at) {
+                if (at < 0)
+                    return QString();
+                const qint64 count = tiff.u32(at + 4), from = count <= 4 ? at + 8 : tiff.u32(at + 8);
+                if (count <= 0 || from + count > tiff.n)
+                    return QString();
+                QByteArray bytes(reinterpret_cast<const char *>(tiff.t + from), int(count));
+                const int end = bytes.indexOf('\0');
+                return QString::fromLatin1(end < 0 ? bytes : bytes.left(end)).trimmed();
+            };
+            const auto number = [&tiff](qint64 at) {
+                if (at < 0)
+                    return 0.0;
+                const int kind = tiff.u16(at + 2);
+                if (kind == 3)
+                    return double(tiff.u16(at + 8));
+                if (kind == 4)
+                    return double(tiff.u32(at + 8));
+                const qint64 from = tiff.u32(at + 8);
+                if ((kind != 5 && kind != 10) || from + 8 > tiff.n)
+                    return 0.0;
+                const double over = double(tiff.u32(from + 4));
+                return over == 0 ? 0.0 : double(tiff.u32(from)) / over;
+            };
+            const qint64 first = tiff.u32(4);
+            const QString make = text(tiff.entry(first, 0x010F)), model = text(tiff.entry(first, 0x0110));
+            facts.camera = model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) || make.isEmpty() ? model : make + " " + model;
+            const qint64 pointer = tiff.entry(first, 0x8769);
+            if (pointer < 0)
+                return facts;
+            const qint64 exif = tiff.u32(pointer + 8);
+            facts.shutter = number(tiff.entry(exif, 0x829A));
+            facts.aperture = number(tiff.entry(exif, 0x829D));
+            facts.iso = number(tiff.entry(exif, 0x8827));
+            facts.focal = number(tiff.entry(exif, 0x920A));
+            facts.lens = text(tiff.entry(exif, 0xA434));
+            const QString taken = text(tiff.entry(exif, 0x9003));       // "2024:01:15 14:22:07"
+            static const QRegularExpression rx(R"(^(\d{4}):(\d{2}):(\d{2}) (\d{2}:\d{2}))");
+            const QRegularExpressionMatch m = rx.match(taken);
+            if (m.hasMatch())
+                facts.taken = QStringLiteral("%1-%2-%3 %4").arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
+            return facts;
+        }
+        p += 2 + length;
+    }
+    return facts;
+}
+
+QString factsLine(const PhotoFacts &facts, qint64 fileSize)
+{
+    QStringList said;
+    const auto plain = [](double v) {       // 2.8, and 4 (not 4.0)
+        return QString::number(v, 'f', std::fabs(v - std::round(v)) < 0.05 ? 0 : 1);
+    };
+    if (facts.iso > 0)
+        said << QStringLiteral("ISO %1").arg(qRound(facts.iso));
+    if (facts.shutter > 0)
+        said << (facts.shutter < 0.4 ? QStringLiteral("1/%1 s").arg(qRound(1.0 / facts.shutter)) : QStringLiteral("%1 s").arg(plain(facts.shutter)));
+    if (facts.aperture > 0)
+        said << QStringLiteral("f/%1").arg(plain(facts.aperture));
+    if (facts.focal > 0)
+        said << QStringLiteral("%1 mm").arg(facts.focal < 20 ? plain(facts.focal) : QString::number(qRound(facts.focal)));
+    if (!facts.camera.isEmpty())
+        said << facts.camera;
+    if (facts.lens.contains(QRegularExpression(QStringLiteral("[A-Za-z0-9]"))))     // (a camera that does not know its lens says "----")
+        said << facts.lens;
+    if (facts.width > 0 && facts.height > 0)
+        said << QStringLiteral("%1 \u00D7 %2").arg(facts.width).arg(facts.height);
+    if (fileSize > 0)
+        said << formatSize(fileSize);
+    if (!facts.taken.isEmpty())
+        said << facts.taken;
+    return said.join(QStringLiteral(" \u00B7 "));
 }
 
 bool saveJpeg(const QImage &image, const QString &path, int quality)

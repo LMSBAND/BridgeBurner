@@ -1,5 +1,8 @@
 #include "raw.h"
 
+#include "images.h"
+
+#include <QDateTime>
 #include <QFile>
 
 #include <libraw/libraw.h>
@@ -229,6 +232,42 @@ float rawIso(const QString &path)
     }
     file.unmap(bytes);
     return iso;
+}
+
+PhotoFacts rawFacts(const QString &path)
+{
+    PhotoFacts facts;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return facts;
+    const qint64 size = file.size();
+    uchar *bytes = size > 0 ? file.map(0, size) : nullptr;
+    if (!bytes)
+        return facts;
+    {
+        std::unique_ptr<LibRaw> raw(new LibRaw);
+        if (raw->open_buffer(bytes, size_t(size)) == LIBRAW_SUCCESS) {
+            const auto &d = raw->imgdata;
+            const QString make = QString::fromLatin1(d.idata.make).trimmed(), model = QString::fromLatin1(d.idata.model).trimmed();
+            facts.camera = make.isEmpty() || model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) ? model : make + " " + model;
+            facts.lens = QString::fromLatin1(d.lens.Lens).trimmed();
+            if (facts.lens.isEmpty())
+                facts.lens = QString::fromLatin1(d.lens.makernotes.Lens).trimmed();
+            facts.iso = d.other.iso_speed;
+            facts.shutter = d.other.shutter;
+            facts.aperture = d.other.aperture;
+            facts.focal = d.other.focal_len;
+            if (d.other.timestamp > 0)
+                facts.taken = QDateTime::fromSecsSinceEpoch(qint64(d.other.timestamp)).toString("yyyy-MM-dd HH:mm");
+            // (how large the picture will be, worked out without reading it; it comes out turned upright)
+            if (raw->adjust_sizes_info_only() == LIBRAW_SUCCESS) {
+                facts.width = d.sizes.iwidth;
+                facts.height = d.sizes.iheight;
+            }
+        }
+    }
+    file.unmap(bytes);
+    return facts;
 }
 
 RawFrame readRaw(const QString &path, QString *error)

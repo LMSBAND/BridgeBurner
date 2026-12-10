@@ -150,8 +150,16 @@ if [ -n "$MACOS_SIGN_IDENTITY" ]; then
 fi
 if [ -n "$MACOS_SIGN_IDENTITY" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
     # Apple looks it over (a few minutes); what it says is stapled to the image, so it opens offline too.
-    xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
-        --wait 2>&1 | tee "$WORK/notary.log"
+    # (Sending it can hang without a word: each try is given a quarter of an hour, and there are three.)
+    for attempt in 1 2 3; do
+        perl -e 'alarm shift; exec @ARGV' 900 \
+            xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+            --wait 2>&1 | tee "$WORK/notary.log" || true
+        if grep -q "status: " "$WORK/notary.log"; then
+            break
+        fi
+        echo "Apple's notary service did not answer (try $attempt)."
+    done
     if ! grep -q "status: Accepted" "$WORK/notary.log"; then
         id=$(sed -n 's/^ *id: *//p' "$WORK/notary.log" | head -1)
         [ -z "$id" ] || xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" || true

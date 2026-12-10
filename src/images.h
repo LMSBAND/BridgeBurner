@@ -34,6 +34,20 @@ QImage loadImage(const QString &path, int bound = 0);
 // The day a JPEG says it was taken, "2024-01-15" ("": it does not say).
 QString exifDate(const QString &jpegPath);
 
+// What a photo says of how it was taken. What it does not say is 0, or "".
+struct PhotoFacts {
+    QString camera, lens;       // "Canon EOS 6D Mark II", "EF100-400mm f/4.5-5.6L IS II USM"
+    QString taken;              // "2024-01-15 14:22"
+    double iso = 0;
+    double shutter = 0;         // seconds
+    double aperture = 0;        // the f-number
+    double focal = 0;           // millimetres
+    int width = 0, height = 0;  // upright
+};
+PhotoFacts jpegFacts(const QString &jpegPath);      // a JPEG's, from its EXIF (a RAW file's: rawFacts(), raw.h)
+// One line of them, and how large the file is: "ISO 3200 · 1/2000 s · f/2.8 · 85 mm · SONY ILCE-9 · 3936 × 2624 · 24.1 MB · 2024-01-15 14:22"
+QString factsLine(const PhotoFacts &facts, qint64 fileSize);
+
 QString thumbnailDir(const QString &projectPath);   // (made if missing)
 QString previewDir(const QString &projectPath);
 QString thumbnailFile(const QString &file, const QString &projectPath);     // where its thumbnail is kept, made or not

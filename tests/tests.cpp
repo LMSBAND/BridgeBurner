@@ -214,6 +214,34 @@ static void test_images()
     CHECK_EQ(exifDate(turned), QString("2024-01-15"));
     CHECK_EQ(exifDate(upright), QString());
     CHECK_EQ(exifDate(project + "/JPEG/none.jpg"), QString());
+    // what a photo says of how it was taken: read from its EXIF, and said in a line
+    {
+        const QByteArray said = QByteArray::fromBase64("SUkqAAgAAAADAA8BAgAGAAAAgAAAABABAgAVAAAAhgAAAGmHBAABAAAAMgAAAAAAAAAGAJqCBQABAAAAmwAAAJ2CBQABAAAAowAAACeIAwABAAAAgAwAAAOQAgAUAAAAqwAAAAqSBQABAAAAvwAAADSkAgAhAAAAxwAAAAAAAABDYW5vbgBDYW5vbiBFT1MgNkQgTWFyayBJSQABAAAA0AcAABwAAAAKAAAAMjAyNDowMToxNSAxNDoyMjowNwCQAQAAAQAAAEVGMTAwLTQwMG1tIGYvNC41LTUuNkwgSVMgSUkgVVNNAA==");
+        const QByteArray block = QByteArray("Exif\0\0", 6) + said;
+        QByteArray segment("\xFF\xE1", 2);
+        segment.append(char((block.size() + 2) >> 8)).append(char((block.size() + 2) & 255)).append(block);
+        const QByteArray picture = jpeg(600, 400);
+        const QString path = project + "/JPEG/facts.jpg";
+        put(path, picture.left(2) + segment + picture.mid(2));
+        const PhotoFacts facts = jpegFacts(path);
+        CHECK_EQ(facts.camera, QString("Canon EOS 6D Mark II"));
+        CHECK_EQ(facts.lens, QString("EF100-400mm f/4.5-5.6L IS II USM"));
+        CHECK_EQ(facts.taken, QString("2024-01-15 14:22"));
+        CHECK_EQ(facts.iso, 3200.0);
+        CHECK(std::fabs(facts.shutter - 0.0005) < 1e-9 && std::fabs(facts.aperture - 2.8) < 1e-9 && facts.focal == 400.0);
+        CHECK(facts.width == 600 && facts.height == 400);
+        CHECK_EQ(factsLine(facts, 1536),
+                 QString::fromUtf8("ISO 3200 \u00B7 1/2000 s \u00B7 f/2.8 \u00B7 400 mm \u00B7 Canon EOS 6D Mark II \u00B7 EF100-400mm f/4.5-5.6L IS II USM \u00B7 600 \u00D7 400 \u00B7 1.50 KB \u00B7 2024-01-15 14:22"));
+        // a photo that says nothing still says how large it is; a long exposure and a whole f-number are said plainly
+        const PhotoFacts none = jpegFacts(project + "/JPEG/none.jpg");
+        CHECK(none.camera.isEmpty() && none.iso == 0);
+        PhotoFacts slow;
+        slow.shutter = 2.5;
+        slow.aperture = 4;
+        slow.focal = 16;
+        CHECK_EQ(factsLine(slow, 0), QString::fromUtf8("2.5 s \u00B7 f/4 \u00B7 16 mm"));
+        QFile::remove(path);
+    }
 
     // a RAW: the largest JPEG in it that can be read, the way up the RAW says
     const QString raw = project + "/RAW/c.arw";
@@ -1694,6 +1722,13 @@ static void test_adjust()
     wait(300);
     const QImage notCleaned(exported);
     QFile::remove(exported);
+    // beside the name: what the file says of itself (this made one says little: how large it is)
+    {
+        auto *said = box.findChild<QLabel *>("facts");
+        CHECK(said);
+        CHECK(waitFor([&] { return said->toolTip().contains(QString::fromUtf8("1024 \u00D7 768")); }, 10000));
+        CHECK(said->isVisible() && !said->text().isEmpty());
+    }
     // Z: the magnifying glass. The whole picture is made for it (every place the file has), and
     // again when what is shown is another picture; put away, it is let go.
     {

@@ -111,6 +111,8 @@ private:
     QDateTime m_editedAt;               // when darktable last wrote the shown photo's sidecar, as of when it was read
 
     QLabel *m_name, *m_counter;
+    QLabel *m_facts;                    // beside the name: how the shown photo was taken, and how large it is
+    QHash<QString, QString> m_factsOf;  // ...read already, for the photos that were shown
     QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_play;
     QWidget *m_actions;
 
