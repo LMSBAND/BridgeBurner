@@ -2,6 +2,7 @@
 #include "cleaner.h"
 #include "apps.h"
 #include "clean.h"
+#include "faces.h"
 #include "config.h"
 #include "convert.h"
 #include "images.h"
@@ -37,6 +38,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSlider>
+#include <QStyle>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QPainter>
@@ -881,6 +883,36 @@ static void test_clean()
     for (float v : cleanedMosaic(dead, frame, got).v)
         worst = std::max(worst, std::fabs(v));
     CHECK(worst < 20000);
+    // faces: none in noise (which reads like one now and then, and is known for noise by how little
+    // its places differ), in a plain slope, or in a picture too small to hold one
+    {
+        QRandomGenerator dice(11);
+        Grid speckle(600, 400), slope(600, 400);
+        for (int y = 0; y < 400; ++y) {
+            for (int x = 0; x < 600; ++x) {
+                speckle.at(y, x) = 10 + float(dice.bounded(1000)) / 250.0f;
+                slope.at(y, x) = 5 + 0.01f * x + 0.02f * y;
+            }
+        }
+        CHECK(!facesIn(speckle, 0, 0.0f).empty());      // (not told how large the noise is, it takes some of it for a face)
+        CHECK(facesIn(speckle, 0, 1.2f).empty());
+        CHECK(facesIn(speckle, 90, 1.2f).empty());
+        CHECK(facesIn(slope).empty());
+        CHECK(facesIn(Grid(16, 16, 1.0f)).empty());
+        // where one is, the cleaning is told so by an oval a little larger than its square, soft at the edge
+        Face face;
+        face.x = 100;
+        face.y = 60;
+        face.size = 80;
+        const Grid mask = faceMask({face}, 300, 200);
+        CHECK(mask.at(100, 140) == 1.0f);               // its middle
+        CHECK(mask.at(60 - 20, 140) == 1.0f);           // the forehead, above the square
+        CHECK(mask.at(100, 100 - 20) > 0.0f && mask.at(100, 100 - 20) < 1.0f);     // beside the cheek: the soft edge
+        CHECK(mask.at(100, 20) == 0.0f && mask.at(190, 280) == 0.0f);
+        face.sideways = true;                           // the picture lies on its side: so does the oval
+        const Grid lying = faceMask({face}, 300, 200);
+        CHECK(lying.at(100, 100 - 20) == 1.0f && lying.at(60 - 20, 140) < 1.0f);
+    }
     // too small a frame to tell from: said, not guessed
     RawFrame small = frame;
     small.width = small.height = 64;
@@ -1641,6 +1673,8 @@ static void test_adjust()
     auto *exposure = box.findChild<QSlider *>("slider0");
     CHECK(panel && exposure);
     CHECK(!panel->isVisible());
+    // (the sliders have a style of their own, not the machine's: the Mac's draws several sliders as one)
+    CHECK(exposure->style() != QApplication::style());
     key(&box, Qt::Key_A);
     CHECK(panel->isVisible());
     auto *note = box.findChild<QLabel *>("cleanNote");

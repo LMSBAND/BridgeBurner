@@ -22,6 +22,8 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QSlider>
+#include <QStyle>
+#include <QStyleFactory>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -126,6 +128,12 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     auto *column = new QVBoxLayout(m_panel);
     column->setContentsMargins(12, 10, 12, 12);
     column->setSpacing(2);
+    // The sliders are drawn by Qt's own Fusion style on every machine, not by the machine's:
+    // the Mac's style (in the Qt the Intel build is made with) draws several sliders in one
+    // window as if they were one, on macOS 12 and later (QTBUG-98093).
+    QStyle *plain = QStyleFactory::create("Fusion");
+    if (plain)
+        plain->setParent(this);
     for (int i = 0; i < Sliders; ++i) {
         if (i == 0 || i == kFirstOfColour) {
             QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
@@ -143,6 +151,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         m_sliders[i]->setRange(-100, 100);
         m_sliders[i]->setPageStep(10);
         m_sliders[i]->setFocusPolicy(Qt::NoFocus);          // the keys stay the lightbox's
+        if (plain)
+            m_sliders[i]->setStyle(plain);
         column->addWidget(m_sliders[i]);
         connect(m_sliders[i], &QSlider::valueChanged, this, [this, i](int v) {
             m_values[i]->setText(i == 0 ? QString::number(v / 50.0, 'f', 2) : QString::number(v));

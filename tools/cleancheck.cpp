@@ -12,6 +12,8 @@
 // picture.png: all of it, start to finish, as Bridge Burner does it.
 // a b: the noise to clean with, in place of what is measured (the reference's).
 #include "clean.h"
+#include "images.h"
+#include "faces.h"
 #include "sharpen.h"
 
 #include <QCoreApplication>
@@ -201,6 +203,62 @@ int main(int argc, char **argv)
                 only << a;
         }
         return judge(QString::fromLocal8Bit(argv[2]), only, dim);
+    }
+    // bb-cleancheck --sight dir file.arw...: each file as the face finder looks at it, 800 places along, as dir/<name>.png (16 bits)
+    if (QString::fromLocal8Bit(argv[1]) == "--sight" && argc > 3) {
+        for (int i = 3; i < argc; ++i) {
+            const QString out = QString::fromLocal8Bit(argv[2]) + "/" + QFileInfo(QString::fromLocal8Bit(argv[i])).completeBaseName() + ".png";
+            if (QFile::exists(out))
+                continue;
+            RawFile file(QString::fromLocal8Bit(argv[i]));
+            if (!file.isOpen())
+                continue;
+            const Planes planes = planesOf(mosaicOf(file.frame()), file.frame());
+            const Planes Y = stabilised(planes, measureNoise(planes, whiteOf(file.frame())));
+            Grid light(Y.p[0].w, Y.p[0].h);
+            for (size_t k = 0; k < light.v.size(); ++k)
+                light.v[k] = 0.25f * (Y.p[0].v[k] + Y.p[1].v[k] + Y.p[2].v[k] + Y.p[3].v[k]);
+            const Grid seen = faceSight(light, file.frame().turn, 800);
+            QImage image(seen.w, seen.h, QImage::Format_Grayscale16);
+            for (int y = 0; y < seen.h; ++y) {
+                quint16 *line = reinterpret_cast<quint16 *>(image.scanLine(y));
+                for (int x = 0; x < seen.w; ++x)
+                    line[x] = quint16(std::min(65535.0f, std::max(0.0f, seen.at(y, x) * 65535.0f)));
+            }
+            image.save(out);
+        }
+        return 0;
+    }
+    // bb-cleancheck --faces file.arw...: the faces found in each (as the sensor has it: x y size evidence agreeing, of w h, turned)
+    if (QString::fromLocal8Bit(argv[1]) == "--faces" && argc > 2) {
+        for (int i = 2; i < argc; ++i) {
+            RawFile file(QString::fromLocal8Bit(argv[i]));
+            if (!file.isOpen())
+                continue;
+            const Grid mosaic = mosaicOf(file.frame());
+            const Planes planes = planesOf(mosaic, file.frame());
+            const NoiseModel noise = measureNoise(planes, whiteOf(file.frame()));
+            const Planes Y = stabilised(planes, noise);
+            Grid light(Y.p[0].w, Y.p[0].h);
+            for (size_t k = 0; k < light.v.size(); ++k)
+                light.v[k] = 0.25f * (Y.p[0].v[k] + Y.p[1].v[k] + Y.p[2].v[k] + Y.p[3].v[k]);
+            QElapsedTimer timer;
+            timer.start();
+            const std::vector<Face> faces = facesIn(light, file.frame().turn);
+            std::printf("%s %d %d %d %lld ms", argv[i], light.w, light.h, file.frame().turn, static_cast<long long>(timer.elapsed()));
+            for (const Face &f : faces)
+                std::printf(" | %.0f %.0f %.0f %.2f %d", f.x, f.y, f.size, f.evidence, f.agreeing);
+            std::printf("\n");
+        }
+        return 0;
+    }
+    // bb-cleancheck --preview file out.png [bound]: the picture the app shows of a file
+    if (QString::fromLocal8Bit(argv[1]) == "--preview" && argc > 3) {
+        QElapsedTimer t;
+        t.start();
+        const QImage image = loadImage(QString::fromLocal8Bit(argv[2]), argc > 4 ? atoi(argv[4]) : 0);
+        std::printf("%s: %dx%d in %lld ms\n", argv[2], image.width(), image.height(), static_cast<long long>(t.elapsed()));
+        return image.isNull() ? 1 : (image.save(QString::fromLocal8Bit(argv[3])) ? 0 : 1);
     }
     // bb-cleancheck --focus file.arw out.png: where the cleaning goes easy (white: as easy as it goes), as the sensor has it
     if (QString::fromLocal8Bit(argv[1]) == "--focus" && argc > 3) {

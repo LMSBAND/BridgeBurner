@@ -1,4 +1,6 @@
 #include "clean.h"
+#include "faces.h"
+#include "faces_model.h"
 
 #include "images.h"
 #include "sharpen.h"
@@ -951,6 +953,9 @@ Planes columnsQuick(const Planes &Y, const RawFrame &frame, Grid *standIns, floa
     // Going easy on what is in focus: some of what the cleaning took off is left on. (Where
     // the squares about a place are off by 0.9 on the whole, a little; by 2.2, all that is to
     // be left. Noise alone has them off by nothing, and a blurred background by half at most.)
+    // And on faces, in focus or not: skin with no grain at all is the one place a cleaning
+    // shows. (As much again by half as for what is in focus, on a face that is surely one;
+    // less on one that only may be.)
     Grid leave;
     if (easeGiven && easeGiven->v.size() == den.v.size()) {
         leave = *easeGiven;
@@ -964,6 +969,18 @@ Planes columnsQuick(const Planes &Y, const RawFrame &frame, Grid *standIns, floa
             }
         }
         clock.took("    going easy where it is in focus");
+        Grid light(w, h);       // (the four colours' stabilised readings, averaged: each is off by 1, so this by a half)
+        for (size_t i = 0; i < light.v.size(); ++i)
+            light.v[i] = 0.25f * (Y.p[0].v[i] + Y.p[1].v[i] + Y.p[2].v[i] + Y.p[3].v[i]);
+        std::vector<Face> faces = facesIn(light, frame.turn, 0.5f);
+        for (const Face &f : faces) {
+            const float sure = std::min(1.0f, std::max(0.0f, (f.evidence - kFaceEnough) / kFaceEnough));
+            const Grid on = faceMask({f}, w, h);
+            const float most = float(1.5 * ease) * (0.5f + 0.5f * sure);
+            for (size_t i = 0; i < leave.v.size(); ++i)
+                leave.v[i] = std::max(leave.v[i], most * on.v[i]);
+        }
+        clock.took("    faces found");
     }
     if (!leave.isNull()) {
         for (int k = 0; k < 4; ++k) {

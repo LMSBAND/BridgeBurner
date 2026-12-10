@@ -1,6 +1,6 @@
 #!/bin/sh
 # Put a version of Bridge Burner out: the tests, the packages (AppImage and
-# .tar.gz, the Windows installer, the Mac disk image), a GitHub release holding
+# .tar.gz, the Windows installer, the two Mac disk images), a GitHub release holding
 # them, and the new one in ~/.local/bin.
 #   packaging/release.sh 3.0.1            what is new: the commits since the last version
 #   packaging/release.sh 3.0.1 new.md     ...or the lines of new.md
@@ -61,20 +61,28 @@ echo "== Bridge Burner $VERSION ($(git rev-parse --short HEAD)): the tests"
 packaging/local.sh test >"$TOP/build/release-tests.log" 2>&1 || { tail -30 "$TOP/build/release-tests.log"; exit 1; }
 tail -1 "$TOP/build/release-tests.log"
 
-# The Mac build takes the longest and runs elsewhere: started first.
+# The Mac builds take the longest and run elsewhere: started first. Two of them: for Apple
+# silicon, and for Intel Macs and older macOS.
 if [ -z "$TRY" ]; then
     git push -q origin master
     newest() { gh run list --repo $REPO --workflow macos.yml --limit 1 --json databaseId --jq '.[0].databaseId'; }
-    before=$(newest)
-    gh workflow run macos.yml --repo $REPO --ref master
-    RUN=$before
-    for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
-        sleep 5
-        RUN=$(newest)
-        [ "$RUN" = "$before" ] || break
-    done
-    [ "$RUN" != "$before" ] || { echo "The Mac build did not start."; exit 1; }
+    # started: the run that "$@" starts (the newest one, once it is no longer the one that was)
+    started() {
+        before=$(newest)
+        gh workflow run macos.yml --repo $REPO --ref master "$@" >&2
+        run=$before
+        for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 5
+            run=$(newest)
+            [ "$run" = "$before" ] || break
+        done
+        [ "$run" != "$before" ] || { echo "The Mac build did not start." >&2; exit 1; }
+        echo "$run"
+    }
+    RUN=$(started) || exit 1
     echo "== the Mac build: https://github.com/$REPO/actions/runs/$RUN"
+    RUN_INTEL=$(started -f arch=intel) || exit 1
+    echo "== the Intel Mac build: https://github.com/$REPO/actions/runs/$RUN_INTEL"
 fi
 
 echo "== the AppImage and the .tar.gz"
@@ -90,12 +98,15 @@ if [ -z "$TRY" ]; then
     gh run watch "$RUN" --repo $REPO --interval 30 --exit-status >/dev/null 2>&1 \
         || { echo "The Mac build failed: https://github.com/$REPO/actions/runs/$RUN"; exit 1; }
     gh run download "$RUN" --repo $REPO --name BridgeBurner-arm64 --dir dist
+    gh run watch "$RUN_INTEL" --repo $REPO --interval 30 --exit-status >/dev/null 2>&1 \
+        || { echo "The Intel Mac build failed: https://github.com/$REPO/actions/runs/$RUN_INTEL"; exit 1; }
+    gh run download "$RUN_INTEL" --repo $REPO --name BridgeBurner-x86_64 --dir dist
     if gh run view "$RUN" --repo $REPO --log 2>/dev/null | grep -q 'Notarized\.'; then
         NOTARIZED=1
     fi
 fi
 # What Check for Updates checks a download against before it installs it.
-(cd dist && sha256sum BridgeBurner-Setup-x86_64.exe BridgeBurner-x86_64.AppImage BridgeBurner-x86_64.tar.gz $( [ -z "$TRY" ] && echo BridgeBurner-arm64.dmg ) >SHA256SUMS)
+(cd dist && sha256sum BridgeBurner-Setup-x86_64.exe BridgeBurner-x86_64.AppImage BridgeBurner-x86_64.tar.gz $( [ -z "$TRY" ] && echo BridgeBurner-arm64.dmg BridgeBurner-x86_64.dmg ) >SHA256SUMS)
 mkdir -p "$TOP/dist"
 cp dist/BridgeBurner-* dist/SHA256SUMS "$TOP/dist/"
 ls -lh dist
@@ -120,6 +131,7 @@ NOTES
     else
         echo '**Mac (Apple silicon, macOS 15 or newer):** `BridgeBurner-arm64.dmg`. Open it and drag Bridge Burner to Applications. It is not notarized by Apple, so the first start is refused: System Settings > Privacy & Security > "Open Anyway".'
     fi
+    printf '\n**Mac (Intel, macOS 10.13 or newer):** `BridgeBurner-x86_64.dmg`. The same, for older Macs.\n'
     printf '\nNew in this version:\n'
 
     if [ -n "$NEW" ]; then
@@ -134,7 +146,7 @@ echo "== the release"
 git tag "v$VERSION" "$COMMIT"
 git push -q origin "v$VERSION"
 gh release create "v$VERSION" --repo $REPO --title "Bridge Burner $VERSION" --notes-file "$TOP/build/release-notes.md" \
-    dist/BridgeBurner-Setup-x86_64.exe dist/BridgeBurner-x86_64.AppImage dist/BridgeBurner-x86_64.tar.gz dist/BridgeBurner-arm64.dmg dist/SHA256SUMS
+    dist/BridgeBurner-Setup-x86_64.exe dist/BridgeBurner-x86_64.AppImage dist/BridgeBurner-x86_64.tar.gz dist/BridgeBurner-arm64.dmg dist/BridgeBurner-x86_64.dmg dist/SHA256SUMS
 
 packaging/local.sh
 echo "== Bridge Burner $VERSION is out"
