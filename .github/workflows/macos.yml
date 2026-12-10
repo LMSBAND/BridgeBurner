@@ -10,16 +10,31 @@ name: macOS
 #   APPLE_API_KEY_P8             an App Store Connect API key (the text of the AuthKey_XXXX.p8 file)
 #   APPLE_API_KEY_ID             that key's ID
 #   APPLE_API_ISSUER_ID          the issuer ID shown above the keys
+# With -f arch=intel: BridgeBurner-x86_64.dmg, for Intel Macs and older macOS.
+# With -f sign=false: signed ad hoc, whatever secrets there are (for a trial).
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: "arm64 (Apple silicon), or intel (x86_64, older macOS)"
+        type: choice
+        options: [arm64, intel]
+        default: arm64
+      sign:
+        description: "Sign with the Developer ID and notarize, if the secrets are there"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15       # Apple silicon; the app runs on this macOS and newer
+    # Apple silicon: the app runs on this macOS and newer. Intel: on what packaging/macos.sh builds it for.
+    runs-on: ${{ inputs.arch == 'intel' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 60
+    env:
+      DMG: ${{ inputs.arch == 'intel' && 'BridgeBurner-x86_64' || 'BridgeBurner-arm64' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,8 +46,8 @@ jobs:
           API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
-          if [ -z "$P12" ]; then
-              echo "No certificate: the app will be signed ad hoc."
+          if [ -z "$P12" ] || [ "${{ inputs.sign }}" = false ]; then
+              echo "No certificate (or it is not to be used): the app will be signed ad hoc."
               exit 0
           fi
           # A keychain of this run's own, holding the certificate, that codesign may use without asking.
@@ -71,10 +86,14 @@ jobs:
       # of the disk image, and Homebrew and the build folder are put out of reach.
       - name: Start it from the disk image
         run: |
-          hdiutil attach dist/BridgeBurner-arm64.dmg -mountpoint "$RUNNER_TEMP/vol" -nobrowse -quiet
+          hdiutil attach "dist/$DMG.dmg" -mountpoint "$RUNNER_TEMP/vol" -nobrowse -quiet
           cp -R "$RUNNER_TEMP/vol/BridgeBurner.app" "$RUNNER_TEMP/"
           hdiutil detach "$RUNNER_TEMP/vol" -quiet
-          sudo mv /opt/homebrew /opt/homebrew.away
+          if [ -d /opt/homebrew ]; then
+              sudo mv /opt/homebrew /opt/homebrew.away
+          else                        # (an Intel Mac's Homebrew is in /usr/local, with other things)
+              for d in Cellar opt lib; do sudo mv "/usr/local/$d" "/usr/local/$d.away"; done
+          fi
           mv build/macos build/macos.away
           app="$RUNNER_TEMP/BridgeBurner.app/Contents"
           cd "$RUNNER_TEMP"
@@ -99,6 +118,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BridgeBurner-arm64
-          path: dist/BridgeBurner-arm64.dmg
+          name: ${{ env.DMG }}
+          path: dist/${{ env.DMG }}.dmg
           compression-level: 0

@@ -5,6 +5,10 @@
 # runs this on GitHub. Qt is Homebrew's, which is built for the macOS it is
 # installed on: the app runs on that macOS and newer ones.
 #
+# On an Intel Mac it builds dist/BridgeBurner-x86_64.dmg instead, for older
+# Macs: Qt is the Qt Company's own 5.15.2 (which runs from macOS 10.13 on),
+# and the program is built for BB_MACOS_MIN (10.13 if it is not said).
+#
 # Signing. With MACOS_SIGN_IDENTITY set (the name of a "Developer ID
 # Application" certificate in a keychain that is open), the app and the disk
 # image are signed with it, with the hardened runtime; with APPLE_API_KEY_PATH,
@@ -24,8 +28,19 @@ DMG=dist/BridgeBurner-$ARCH.dmg
 mkdir -p "$WORK" dist
 
 export HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
-brew install qt@5 cmake
-QT=$(brew --prefix qt@5)
+if [ "$ARCH" = x86_64 ]; then
+    export MACOSX_DEPLOYMENT_TARGET=${BB_MACOS_MIN:-10.13}      # (the compiler and CMake go by this)
+    brew install cmake
+    QT=$WORK/qt/5.15.2/clang_64
+    if [ ! -x "$QT/bin/macdeployqt" ]; then
+        python3 -m venv "$WORK/aqt"
+        "$WORK/aqt/bin/pip" install --quiet aqtinstall
+        "$WORK/aqt/bin/aqt" install-qt mac desktop 5.15.2 clang_64 -O "$WORK/qt"
+    fi
+else
+    brew install qt@5 cmake
+    QT=$(brew --prefix qt@5)
+fi
 
 cmake -S "$SRC" -B "$WORK/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT"
 cmake --build "$WORK/build" -j"$JOBS"
@@ -34,7 +49,7 @@ cmake --build "$WORK/build" -j"$JOBS"
 rm -rf "$APP"
 mkdir -p "$C/MacOS" "$C/Resources"
 VERSION=$(sed -n 's/^project(bridgeburner VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@MACOS@/$(sw_vers -productVersion | cut -d. -f1).0/" \
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@MACOS@/${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1).0}/" \
     packaging/macos/Info.plist > "$C/Info.plist"
 ICONS=$WORK/BridgeBurner.iconset
 rm -rf "$ICONS" && mkdir "$ICONS"
@@ -88,6 +103,17 @@ if [ -n "$left" ]; then
     echo "$left"
     exit 1
 fi
+
+# The oldest macOS each part of the app says it runs on (the highest of what
+# its programs and libraries say).
+echo "Oldest macOS, by part of the app:"
+for part in MacOS Frameworks PlugIns; do
+    [ -d "$C/$part" ] || continue
+    find "$C/$part" -type f | while read -r f; do
+        file -b "$f" | grep -q Mach-O || continue
+        otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/ { getline; getline; print $2 } /LC_BUILD_VERSION/ { getline; getline; getline; print $2 }'
+    done | sort -t. -k1,1n -k2,2n | tail -1 | sed "s|^|  $part: |"
+done
 
 if [ -n "$MACOS_SIGN_IDENTITY" ]; then
     # Every library in it, then the frameworks, then the app: inside out, as codesign wants.
