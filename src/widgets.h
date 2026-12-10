@@ -35,7 +35,7 @@ class FlowLayout : public QLayout
 public:
     explicit FlowLayout(QWidget *parent = nullptr, int margin = 0, int spacing = 12);
     ~FlowLayout() override;
-    void addItem(QLayoutItem *item) override { m_items.append(item); }
+    void addItem(QLayoutItem *item) override { m_items.append(item); invalidate(); }      // (asks for a layout even when the page is hidden)
     int count() const override { return m_items.size(); }
     QLayoutItem *itemAt(int index) const override { return m_items.value(index); }
     QLayoutItem *takeAt(int index) override { return index >= 0 && index < m_items.size() ? m_items.takeAt(index) : nullptr; }
