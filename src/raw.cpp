@@ -212,6 +212,25 @@ QImage RawFile::picture(const Grid *mosaic)
     return image;
 }
 
+float rawIso(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    const qint64 size = file.size();
+    uchar *bytes = size > 0 ? file.map(0, size) : nullptr;
+    if (!bytes)
+        return 0;
+    float iso = 0;
+    {
+        std::unique_ptr<LibRaw> raw(new LibRaw);        // (it is a large thing: not for a thread's stack)
+        if (raw->open_buffer(bytes, size_t(size)) == LIBRAW_SUCCESS)
+            iso = raw->imgdata.other.iso_speed;
+    }
+    file.unmap(bytes);
+    return iso;
+}
+
 RawFrame readRaw(const QString &path, QString *error)
 {
     const RawFile file(path);

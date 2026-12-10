@@ -1,5 +1,7 @@
 #include "mainwindow.h"
 
+#include "cleaner.h"
+
 #include "apps.h"
 #include "images.h"
 #include "importpage.h"
@@ -7,6 +9,7 @@
 #include "updater.h"
 #include "widgets.h"
 
+#include <QSettings>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -72,7 +75,7 @@ public:
     explicit FileDelegate(FileModel *model, QObject *parent = nullptr) : QStyledItemDelegate(parent), m_model(model) {}
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return QSize(kCellW, kCellH); }
 
-    static void badge(QPainter *p, QRect *at, const QString &text, const char *fill, const char *ink, bool fromRight = false)
+    static void badge(QPainter *p, QRect *at, const QString &text, const QString &fill, const QString &ink, bool fromRight = false)
     {
         QFont small = p->font();
         small.setPixelSize(11);
@@ -98,18 +101,34 @@ public:
         const bool hover = option.state & QStyle::State_MouseOver;
         p->save();
         p->setRenderHint(QPainter::SmoothPixmapTransform);
-        p->fillRect(cell, QColor(colour::card));
-        p->setPen(QPen(QColor(f.culled ? colour::danger : f.kept ? colour::lime : hover ? colour::cyan : colour::teal), 3));
+        p->fillRect(cell, QColor(scheme().card));
+        p->setPen(QPen(QColor(f.culled ? QString::fromLatin1(colour::danger) : f.kept ? QString::fromLatin1(colour::lime)
+                              : hover ? scheme().accent : scheme().bar), 3));
         p->drawRect(cell.adjusted(1, 1, -2, -2));
 
         const QRect picture(cell.x() + 10, cell.y() + 10, cell.width() - 20, cell.height() - 46);
-        if (f.canThumbnail) {
-            const QPixmap *pm = m_model->pixmap(index.row());
+        const bool video = f.type == FileType::Video;
+        const QPixmap *pm = f.canThumbnail || video ? m_model->pixmap(index.row()) : nullptr;
+        if ((f.canThumbnail || video) && !(video && pm && pm->isNull())) {      // (a video no still could be made of: as a file)
             if (pm && !pm->isNull()) {
                 const QSize size = (pm->size() / pm->devicePixelRatio()).scaled(picture.size(), Qt::KeepAspectRatio);
+                const QRect at(picture.center() - QPoint(size.width() / 2, size.height() / 2), size);
                 p->setOpacity(f.culled ? 0.35 : 1.0);
-                p->drawPixmap(QRect(picture.center() - QPoint(size.width() / 2, size.height() / 2), size), *pm);
+                p->drawPixmap(at, *pm);
                 p->setOpacity(1.0);
+                if (video) {        // what says it is a video: a triangle in a ring
+                    p->save();
+                    p->setRenderHint(QPainter::Antialiasing);
+                    const QPoint c = at.center();
+                    p->setPen(QPen(Qt::white, 2));
+                    p->setBrush(QColor(0, 0, 0, 140));
+                    p->drawEllipse(c, 16, 16);
+                    p->setPen(Qt::NoPen);
+                    p->setBrush(Qt::white);
+                    const QPointF triangle[3] = {QPointF(c.x() - 5, c.y() - 7), QPointF(c.x() - 5, c.y() + 7), QPointF(c.x() + 8, c.y())};
+                    p->drawPolygon(triangle, 3);
+                    p->restore();
+                }
             } else {
                 p->setPen(QColor(colour::gray));
                 p->drawText(picture, Qt::AlignCenter, pm ? QStringLiteral("?") : QStringLiteral("..."));
@@ -131,11 +150,11 @@ public:
 
         QRect edits(cell.x() + 8, cell.y() + 8, cell.width() - 16, 18);
         if (f.hasXcf)
-            badge(p, &edits, "XCF", colour::magenta, colour::white);
+            badge(p, &edits, "XCF", scheme().hot, colour::white);
         if (f.hasTif)
-            badge(p, &edits, "TIF", colour::yellow, colour::black);
+            badge(p, &edits, "TIF", scheme().mark, colour::black);
         if (f.hasDarktable)
-            badge(p, &edits, "DT", colour::cyan, colour::black);
+            badge(p, &edits, "DT", scheme().accent, colour::black);
         QRect state(cell.x() + 8, picture.bottom() - 18, cell.width() - 16, 18);
         if (f.culled)
             badge(p, &state, "CULLED", colour::danger, colour::white, true);
@@ -557,7 +576,7 @@ bool DetailPage::open(const QString &path)
     m_search->clear();
     // Whatever has no thumbnail yet gets one now, behind what the grid asks for.
     for (const FileInfo &f : m_project.files) {
-        if (f.canThumbnail)
+        if (f.canThumbnail || f.type == FileType::Video)
             m_loader->prepare(f.filepath, path);
     }
     setFilter("all");
@@ -732,10 +751,10 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     box->addWidget(m_ffmpeg);
 
     box->addSpacing(16);
-    box->addWidget(label(tr("Clean JPG"), "h3"));
+    box->addWidget(label(tr("Quick JPG of a RAW File"), "h3"));
     auto *bright = new QHBoxLayout;
     bright->addWidget(label(tr("Brightness"), "stat"));
-    m_brightness = new QComboBox;
+    m_brightness = dropdown();
     m_brightness->setObjectName("cleanBrightness");
     m_brightness->addItem(tr("As the camera showed it"), int(Brightness::Camera));
     m_brightness->addItem(tr("Brightened to fill the range"), int(Brightness::Fill));
@@ -743,15 +762,61 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     bright->addWidget(m_brightness);
     bright->addStretch();
     box->addLayout(bright);
-    box->addWidget(label(tr("How bright a cleaned picture starts out, before any adjusting. \"As the camera showed it\" matches the JPEG the "
-                            "camera put in the RAW file, so a picture taken dark stays dark."), "help"));
-    m_sideBySide = new QCheckBox(tr("Also save the original beside it (name_clean_sidebyside.jpg)"));
+    QLabel *brightHelp = label(tr("How bright a RAW file that was cleaned or adjusted here starts out, before any adjusting. \"As the camera "
+                                  "showed it\" matches the JPEG the camera put in the RAW file, so a picture taken dark stays dark."), "help");
+    brightHelp->setWordWrap(true);
+    box->addWidget(brightHelp);
+    m_sideBySide = new QCheckBox(tr("Also save the original beside it (name_sidebyside.jpg)"));
     m_sideBySide->setObjectName("cleanSideBySide");
     box->addWidget(m_sideBySide);
     connect(m_brightness, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         setCleanBrightness(Brightness(m_brightness->itemData(index).toInt()));
     });
     connect(m_sideBySide, &QCheckBox::toggled, this, [](bool on) { setCleanSideBySide(on); });
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("Clean in the Background"), "h3"));
+    auto *behind = new QHBoxLayout;
+    m_background = new QCheckBox(tr("Clean the RAW files of the open project taken at"));
+    m_background->setObjectName("backgroundClean");
+    behind->addWidget(m_background);
+    m_backgroundIso = dropdown();
+    m_backgroundIso->setObjectName("backgroundCleanIso");
+    for (int iso : {400, 800, 1600, 3200, 6400, 12800})
+        m_backgroundIso->addItem(tr("ISO %1 and above").arg(iso), iso);
+    behind->addWidget(m_backgroundIso);
+    behind->addStretch();
+    box->addLayout(behind);
+    QLabel *behindHelp = label(tr("While a project is open, its noisy photos are cleaned one after another without being asked, and kept so: "
+                                  "come to later, they are clean already. It uses the whole processor while it works, gives way to a cleaning "
+                                  "you ask for, and each cleaned file takes a couple of times the RAW file's size in the project's folder."), "help");
+    behindHelp->setWordWrap(true);
+    box->addWidget(behindHelp);
+    connect(m_background, &QCheckBox::toggled, this, [this](bool on) {
+        if (on == backgroundClean())
+            return;         // (set from the settings, not by a click)
+        setBackgroundClean(on);
+        emit backgroundChanged();
+    });
+    connect(m_backgroundIso, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        setBackgroundCleanIso(m_backgroundIso->itemData(index).toInt());
+        emit backgroundChanged();
+    });
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("Colours"), "h3"));
+    auto *colours = new QHBoxLayout;
+    m_colours = dropdown();
+    m_colours->setObjectName("colours");
+    for (const Scheme &each : schemes())
+        m_colours->addItem(each.name);
+    m_colours->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_colours->setMinimumWidth(220);
+    colours->addWidget(m_colours);
+    colours->addStretch();
+    box->addLayout(colours);
+    box->addWidget(label(tr("The colours of the window. Kept stays green and culled stays red in all of them."), "help"));
+    connect(m_colours, QOverload<int>::of(&QComboBox::activated), this, [this](int index) { emit coloursPicked(m_colours->itemText(index)); });
 
     box->addSpacing(16);
     box->addWidget(label(tr("Keyboard Shortcuts"), "h3"));
@@ -764,8 +829,9 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
                             "<tr><td><b>G</b></td><td>Open in GIMP</td></tr>"
                             "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
                             "<tr><td><b>J</b></td><td>Quick JPG export</td></tr>"
-                            "<tr><td><b>C</b></td><td>Clean JPG (RAW)</td></tr>"
                             "<tr><td><b>A</b></td><td>Adjust light and colour (RAW)</td></tr>"
+                            "<tr><td><b>C</b></td><td>Clean: noise off, blur undone (RAW)</td></tr>"
+                            "<tr><td><b>B</b></td><td>Before: the photo as it was, and back (RAW)</td></tr>"
                             "<tr><td><b>P</b></td><td>Play a video</td></tr></table>"), "stat");
     keys->setTextFormat(Qt::RichText);
     box->addWidget(keys);
@@ -786,6 +852,17 @@ void SettingsPage::reload()
     m_library->setText(QDir::toNativeSeparators(libraryPath()));
     m_brightness->setCurrentIndex(m_brightness->findData(int(cleanBrightness())));
     m_sideBySide->setChecked(cleanSideBySide());
+    m_colours->setCurrentIndex(qMax(0, m_colours->findText(scheme().name)));
+    {
+        const QSignalBlocker quiet(m_background);
+        m_background->setChecked(backgroundClean());
+    }
+    int at = m_backgroundIso->findData(backgroundCleanIso());
+    if (at < 0) {       // (one that was set by hand)
+        m_backgroundIso->addItem(tr("ISO %1 and above").arg(backgroundCleanIso()), backgroundCleanIso());
+        at = m_backgroundIso->count() - 1;
+    }
+    m_backgroundIso->setCurrentIndex(at);
     auto version = std::make_shared<QString>();
     m_loader->run(this, [=] { *version = ffmpegVersion(); }, [=] {
         m_ffmpeg->setText(version->isEmpty() ? tr("FFmpeg not found - video conversion will not work") : *version);
@@ -799,6 +876,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     initResources();
     setWindowTitle(tr("Bridge Burner"));
     resize(1280, 860);
+    setScheme(QSettings().value("colours").toString());
     setStyleSheet(theme());
     auto *central = new QWidget;
     setCentralWidget(central);
@@ -850,10 +928,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     m_stack = new QStackedWidget;
     box->addWidget(m_stack, 1);
-    QLabel *footer = new QLabel(tr("Made for Mom with love by the B Man"));
+    const QString madeFor = tr("Made for Mom with love by the B Man");
+    QLabel *footer = new QLabel(madeFor);
     footer->setObjectName("footer");
     footer->setAlignment(Qt::AlignCenter);
     box->addWidget(footer);
+    // What is being cleaned behind the window's back is said at its foot.
+    m_cleaner = new BackgroundCleaner(this);
+    connect(m_cleaner, &BackgroundCleaner::said, footer, [footer, madeFor](const QString &text) {
+        footer->setText(text.isEmpty() ? madeFor : madeFor + QStringLiteral("   |   ") + text);
+    });
 
     m_lightbox = new Lightbox(m_loader, m_toaster, central);
     m_projects = new ProjectsPage(m_toaster);
@@ -872,6 +956,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_detail, &DetailPage::back, this, [this] { showView("projects"); });
     connect(m_settings, &SettingsPage::libraryChanged, this, [this] { m_projects->reload(); });
     connect(m_settings, &SettingsPage::updatesAsked, this, &MainWindow::checkForUpdates);
+    connect(m_settings, &SettingsPage::backgroundChanged, m_cleaner, &BackgroundCleaner::settingsChanged);
+    // Another scheme of colours: the style sheet again, and what is painted by hand (the pictures' cells) again.
+    connect(m_settings, &SettingsPage::coloursPicked, this, [this](const QString &name) {
+        setScheme(name);
+        QSettings().setValue("colours", scheme().name);
+        setStyleSheet(theme());
+        for (QWidget *w : findChildren<QWidget *>())
+            w->update();
+    });
     connect(m_import, &ImportPage::imported, this, [this] { m_projects->reload(); });
     showView("projects");
 }
@@ -898,9 +991,10 @@ void MainWindow::showView(const QString &view)
 
 void MainWindow::openProject(const QString &path)
 {
-    if (m_detail->open(path))
+    if (m_detail->open(path)) {
         showView("detail");
-    else
+        m_cleaner->setProject(path);
+    } else
         m_toaster->show(tr("Failed to load project"), "error");
 }
 
@@ -913,37 +1007,39 @@ void MainWindow::showHelp()
     auto *text = new QTextBrowser;
     text->setOpenExternalLinks(true);
     text->setHtml(tr(
-        "<h2 style='color:#FFFF00'>Bridge Burner Help</h2>"
-        "<h3 style='color:#FF00FF'>Quick Start</h3><ol>"
+        "<h2 style='color:%2'>Bridge Burner Help</h2>"
+        "<h3 style='color:%3'>Quick Start</h3><ol>"
         "<li><b>Import:</b> Click Import, select your SD card or folder, scan, and import your photos</li>"
         "<li><b>Browse:</b> Click a project to see all your photos in a grid</li>"
         "<li><b>Cull:</b> Click a photo to open the lightbox, press X to mark for deletion, K to keep</li>"
         "<li><b>Delete:</b> When done culling, click \"Delete Culled\" to remove rejected photos</li></ol>"
-        "<h3 style='color:#FF00FF'>Keyboard Shortcuts (Lightbox)</h3><table cellspacing='6'>"
+        "<h3 style='color:%3'>Keyboard Shortcuts (Lightbox)</h3><table cellspacing='6'>"
         "<tr><td><b>&larr; / &rarr;</b></td><td>Previous / Next photo</td></tr>"
         "<tr><td><b>X</b></td><td>Mark as culled (reject)</td></tr>"
         "<tr><td><b>K</b></td><td>Keep</td></tr>"
         "<tr><td><b>Space</b></td><td>Toggle cull status</td></tr>"
         "<tr><td><b>G</b></td><td>Open in GIMP (RAW files go as a TIFF)</td></tr>"
         "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
-        "<tr><td><b>J</b></td><td>Quick JPG (full-res, with darktable edits) to Exports/</td></tr>"
-        "<tr><td><b>C</b></td><td>Clean JPG: a RAW file with its noise taken off and its blur undone, to Exports/</td></tr>"
-        "<tr><td><b>A</b></td><td>Adjust a RAW file's light and colour: what Clean JPG then makes of it</td></tr>"
-        "<tr><td><b>P</b></td><td>Play a video in your video player</td></tr>"
+        "<tr><td><b>J</b></td><td>Quick JPG: the photo as it now is, full size, to Exports/ (a RAW file cleaned or adjusted here as "
+        "Bridge Burner has it; otherwise with its darktable edits)</td></tr>"
+        "<tr><td><b>A</b></td><td>Adjust a RAW file's light and colour: kept with the photo, and what Quick JPG then makes of it</td></tr>"
+        "<tr><td><b>C</b></td><td>Clean a RAW file: its noise taken off and its blur undone. It takes a while, once, and is kept</td></tr>"
+        "<tr><td><b>B</b></td><td>Before: the photo as it was, and back again</td></tr>"
+        "<tr><td><b>P</b></td><td>Play a video in your video player (or click its picture)</td></tr>"
         "<tr><td><b>Esc</b></td><td>Close lightbox</td></tr></table>"
-        "<h3 style='color:#FF00FF'>Import Features</h3><ul>"
+        "<h3 style='color:%3'>Import Features</h3><ul>"
         "<li><b>Date Preview:</b> Click \"Preview by Date\" to see photos grouped by date, then select which dates to import</li>"
         "<li><b>GoPro Conversion:</b> Automatically detects GoPro files and converts to editing-friendly formats (DNxHD, ProRes)</li>"
         "<li><b>File Renaming:</b> All files are renamed with your prefix (e.g., vacation_0001.jpg)</li>"
         "<li><b>RAW+JPEG:</b> RAW and JPEG files are organized into separate folders</li></ul>"
-        "<h3 style='color:#FF00FF'>Open in GIMP</h3>"
+        "<h3 style='color:%3'>Open in GIMP</h3>"
         "<p>Press G on a RAW file to convert it to TIFF and open in GIMP. Requires GIMP 3, and darktable for the RAW to TIFF conversion.</p>"
-        "<h3 style='color:#FF00FF'>Tips</h3><ul>"
+        "<h3 style='color:%3'>Tips</h3><ul>"
         "<li>Use the filter tabs (All, Unassigned, Kept, Culled, Images, RAW, Video, Exports) to focus your review</li>"
         "<li>Photos edited in darktable show as edited (DT), and are shown again whenever you change the edit</li>"
         "<li>Add notes to projects to remember what you shot</li>"
         "<li>The library location in Settings is where all your projects are stored</li></ul>"
-        "<p>Bridge Burner v%1 | <a style='color:#00FFFF' href='https://github.com/LMSBAND/BridgeBurner'>GitHub</a></p>").arg(BB_VERSION));
+        "<p>Bridge Burner v%1 | <a style='color:%4' href='https://github.com/LMSBAND/BridgeBurner'>GitHub</a></p>").arg(BB_VERSION, scheme().mark, qGray(QColor(scheme().hot).rgb()) < 120 ? scheme().accent : scheme().hot, scheme().accent));
     box->addWidget(text);
     auto *foot = new QHBoxLayout;
     QPushButton *updates = button(tr("Check for Updates..."));
@@ -1045,7 +1141,7 @@ void MainWindow::showNotice()
     box->addWidget(bot, 0, Qt::AlignHCenter);
     QLabel *head = new QLabel(tr("THEY ARE TRYING TO\nSTEAL YOUR COMPUTER"));
     head->setAlignment(Qt::AlignCenter);
-    head->setStyleSheet("font-size: 28px; font-weight: bold; color: #FFFF00;");
+    head->setStyleSheet("font-size: 28px; font-weight: bold; color: " + scheme().mark + ";");
     box->addWidget(head);
     QLabel *text = new QLabel(tr("The algorithms in our favorite software are decades old. "
                                  "A mathematical model is a truth about the world, not a copyrightable product. "
@@ -1054,14 +1150,15 @@ void MainWindow::showNotice()
                                  "Install Linux. Build your own tools. Believe in yourself."));
     text->setWordWrap(true);
     text->setFixedWidth(520);
-    text->setStyleSheet("color: #C0C0C0; font-size: 15px;");
+    text->setStyleSheet("color: " + scheme().button + "; font-size: 15px;");
     box->addWidget(text, 0, Qt::AlignHCenter);
     QLabel *cta = new QLabel(tr("INSTALL LINUX NOW."));
     cta->setAlignment(Qt::AlignCenter);
-    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: #FF00FF;");
+    // (what is under the mouse elsewhere is the loud colour here, where it is bright enough to be read on the ground)
+    cta->setStyleSheet("font-size: 22px; font-weight: bold; color: " + (qGray(QColor(scheme().hot).rgb()) < 120 ? scheme().accent : scheme().hot) + ";");
     box->addWidget(cta);
     QPushButton *link = button("lmsband.github.io/LMS", "link");
-    link->setStyleSheet("color: #00FFFF;");
+    link->setStyleSheet("color: " + scheme().accent + ";");
     connect(link, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSite))); });
     box->addWidget(link, 0, Qt::AlignHCenter);
     QPushButton *close = button(tr("Close"));

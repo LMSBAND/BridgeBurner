@@ -869,6 +869,36 @@ QImage originalPicture(const QString &rawPath, double gain)
     return developed(plain, file.frame(), gain, Look());
 }
 
+CleanedLight plainLight(const QString &rawPath, Brightness brightness)
+{
+    CleanedLight result;
+    RawFile file(rawPath);
+    Grid rgb[3];
+    if (!file.isOpen() || !file.linear(nullptr, rgb)) {
+        result.error = file.error();
+        return result;
+    }
+    finish(rgb, Grid(), file.frame(), rawPath, brightness, result);
+    return result;
+}
+
+static std::atomic_int g_foreground{0};
+
+Foreground::Foreground()
+{
+    ++g_foreground;
+}
+
+Foreground::~Foreground()
+{
+    --g_foreground;
+}
+
+bool foregroundCleaning()
+{
+    return g_foreground.load() > 0;
+}
+
 QString keptCleaningPath(const QString &rawPath, const QString &projectPath)
 {
     return projectPath + "/.cleaned/" + QFileInfo(rawPath).fileName() + ".bbclean";

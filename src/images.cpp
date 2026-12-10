@@ -328,7 +328,12 @@ QString thumbnail(const QString &file, const QString &projectPath)
     if (QFileInfo::exists(path))
         return path;
     QImage image;
-    if (isRawExt(extOf(file))) {
+    if (isVideoExt(extOf(file))) {
+        // (the still the project keeps of it, smaller)
+        image = preview(file, projectPath, VideoStillSize);
+        if (!image.isNull())
+            image = image.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    } else if (isRawExt(extOf(file))) {
         const QString render = darktableRender(file, projectPath);
         if (!render.isEmpty())
             image = loadImage(render, ThumbnailSize);
@@ -380,8 +385,39 @@ QString darktableRender(const QString &raw, const QString &projectPath, bool alw
     return QFile::rename(out, render) ? render : QString();
 }
 
-QImage preview(const QString &file, const QString &projectPath, int bound)
+QImage videoStill(const QString &videoPath, int bound)
 {
+    const QString ffmpeg = findFfmpeg();
+    if (ffmpeg.isEmpty())
+        return QImage();
+    QTemporaryDir tmp;
+    if (!tmp.isValid())
+        return QImage();
+    const QString out = tmp.path() + "/still.jpg";
+    // A second in, where there is usually a picture already; from the start if the video is shorter than that.
+    for (const char *at : {"1", "0"}) {
+        QStringList cmd{ffmpeg, "-v", "error", "-y", "-ss", QString::fromLatin1(at), "-i", videoPath, "-frames:v", "1", "-q:v", "3"};
+        if (bound > 0)
+            cmd << "-vf" << QStringLiteral("scale=w='min(%1,iw)':h='min(%1,ih)':force_original_aspect_ratio=decrease").arg(bound);    // (made smaller, never larger)
+        cmd << out;
+        const Ran ran = runProgram(cmd, 60000);
+        const QImage image = ran.ok ? QImage(out) : QImage();
+        if (!image.isNull())
+            return image;
+    }
+    return QImage();
+}
+
+QString previewFile(const QString &file, const QString &projectPath, int bound)
+{
+    return previewDir(projectPath) + "/" + stemOf(file) + "_" + stamped(file, editStamp(file)) + "_p" + QString::number(bound) + ".jpg";
+}
+
+// What is shown of a file, made from the file itself.
+static QImage madePreview(const QString &file, const QString &projectPath, int bound)
+{
+    if (isVideoExt(extOf(file)))
+        return videoStill(file, bound);
     if (!isRawExt(extOf(file)))
         return loadImage(file, bound);
     const QString render = darktableRender(file, projectPath);
@@ -392,6 +428,44 @@ QImage preview(const QString &file, const QString &projectPath, int bound)
         const QString developed = darktableRender(file, projectPath, true);
         if (!developed.isEmpty())
             image = loadImage(developed, bound);
+    }
+    return image;
+}
+
+QImage preview(const QString &file, const QString &projectPath, int bound)
+{
+    if (bound <= 0 || projectPath.isEmpty())
+        return madePreview(file, projectPath, bound);
+    const bool video = isVideoExt(extOf(file));
+    if (video)
+        bound = qMin(bound, int(VideoStillSize));       // (a small one is all that is kept of a video)
+    const QString kept = previewFile(file, projectPath, bound);
+    if (QFileInfo::exists(kept)) {
+        const QImage image(kept);
+        if (!image.isNull())
+            return image;
+    }
+    const QImage image = madePreview(file, projectPath, bound);
+    if (image.isNull())
+        return image;
+    // A picture that is no larger than it is shown is read as quickly from its own file: only what was made smaller
+    // (or taken out of a RAW file, or a video) is kept.
+    bool keep = video || isRawExt(extOf(file));
+    if (!keep) {
+        const QSize whole = QImageReader(file).size();
+        keep = !whole.isValid() || qMax(whole.width(), whole.height()) > bound;
+    }
+    if (keep && saveJpeg(image, kept, PreviewQuality)) {
+        // The ones of this file as it is, kept for another size of window, are done with.
+        static const QRegularExpression stampRx(R"(^_[0-9a-f]{12}_p\d+\.jpg$)");
+        const QString dir = QFileInfo(kept).absolutePath(), base = stemOf(file), name = QFileInfo(kept).fileName();
+        const QString mine = "_" + stamped(file, editStamp(file)) + "_p";
+        for (const QString &other : QDir(dir).entryList({base + "_*_p*.jpg"}, QDir::Files)) {
+            const QString rest = other.mid(base.size());
+            // (only this file's own: another of the same name, a JPEG beside a RAW, has another stamp)
+            if (other != name && stampRx.match(rest).hasMatch() && rest.startsWith(mine))
+                QFile::remove(dir + "/" + other);
+        }
     }
     return image;
 }

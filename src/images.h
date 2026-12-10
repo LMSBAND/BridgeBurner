@@ -9,6 +9,12 @@
 // .previews. A cached picture's name has a stamp of the file's path and time
 // in it (and its darktable sidecar's, if it was edited), so a changed file
 // gets a new one.
+//
+// What the lightbox shows is kept too, at the size it was shown at: a photo
+// that was come to once (or was got ready, see Loader::prepareView) is a small
+// JPEG to read the next time, not a camera's whole one to scale down. A video
+// is shown by one still of it, which ffmpeg takes: the video itself is not
+// opened until it is played.
 #pragma once
 
 #include <QImage>
@@ -38,8 +44,13 @@ QString thumbnail(const QString &file, const QString &projectPath);
 // .previews. "": it was not edited there, there is no darktable, or it failed.
 // always: render it even if it was not edited (for a RAW with no JPEG in it).
 QString darktableRender(const QString &raw, const QString &projectPath, bool always = false);
-// What the lightbox shows of a file.
+// What the lightbox shows of a file: read from where the project keeps it, if it
+// is kept there; made (and, with a bound, kept) if not.
 QImage preview(const QString &file, const QString &projectPath, int bound = 0);
+QString previewFile(const QString &file, const QString &projectPath, int bound);   // where it is kept, made or not
+// A still of a video, within bound x bound: null without ffmpeg, or if it has no picture.
+QImage videoStill(const QString &videoPath, int bound);
+enum { VideoStillSize = 1280 };     // how large the still a project keeps of a video is
 
 // A full-size JPEG of a file at `out`: a RAW through darktable (with its
 // edits), a JPEG copied, anything else converted.

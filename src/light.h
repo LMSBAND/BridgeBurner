@@ -48,8 +48,14 @@ enum class Brightness {
 };
 Brightness cleanBrightness();                   // (kept in the settings)
 void setCleanBrightness(Brightness mode);
-bool cleanSideBySide();                         // whether a Clean JPG has the original put beside it
+bool cleanSideBySide();                         // whether a RAW file's Quick JPG has the original put beside it
 void setCleanSideBySide(bool on);
+// Cleaning behind the window's back: while a project is open, its RAW files taken
+// at this ISO or above are cleaned (clean.h) one after another, and kept so.
+bool backgroundClean();
+void setBackgroundClean(bool on);
+int backgroundCleanIso();
+void setBackgroundCleanIso(int iso);
 
 // RawFile::linear()'s picture (the camera's own colours) made linear sRGB, in place.
 void toSrgb(Grid rgb[3], const RawFrame &frame);

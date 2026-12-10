@@ -32,6 +32,24 @@ struct SmallRaw {
 
 namespace {
 const int kPanelWidth = 250;
+
+// A RAW file as it is, small enough to develop again as a slider moves. Null if it cannot be read.
+std::shared_ptr<SmallRaw> readSmall(const QString &file, Brightness mode)
+{
+    RawFile raw(file);
+    Grid half[3];
+    if (!raw.isOpen() || !raw.linear(nullptr, half, true))
+        return nullptr;
+    auto small = std::make_shared<SmallRaw>();
+    const int by = qMax(1, qMax(half[0].w, half[0].h) / 1400);
+    for (int c = 0; c < 3; ++c)
+        small->srgb[c] = shrunk(half[c], by);
+    small->frame = raw.frame();
+    small->frame.mosaic.clear();
+    toSrgb(small->srgb, small->frame);
+    small->gain = baseGain(small->srgb, mode, mode == Brightness::Camera ? rawPreview(file, 512) : QImage());
+    return small;
+}
 // The sliders, in the order they are shown: each from -100 to 100.
 const char *const kSliderNames[] = {QT_TRANSLATE_NOOP("bb::Lightbox", "Exposure"), QT_TRANSLATE_NOOP("bb::Lightbox", "Contrast"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Highlights"), QT_TRANSLATE_NOOP("bb::Lightbox", "Shadows"),
@@ -66,15 +84,14 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_gimp = button(tr("Open in GIMP (G)"));
     m_darktable = button(tr("Open in darktable (D)"));
     m_quick = button(tr("Quick JPG (J)"));
-    m_clean = button(tr("Clean JPG (C)"));
-    m_clean->setToolTip(tr("Takes the noise off a RAW file and undoes its blur, by what the sensor is: a JPEG in Exports"));
+    m_quick->setToolTip(tr("A full-size JPEG in Exports of the photo as it now is: cleaned, if it was, and with its light and colour"));
     m_adjust = button(tr("Adjust (A)"));
     m_adjust->setCheckable(true);
-    m_adjust->setToolTip(tr("Light and colour for this RAW file: what Clean JPG then makes of it"));
+    m_adjust->setToolTip(tr("Light and colour for this RAW file, and its cleaning: what Quick JPG then makes of it"));
     m_play = button(tr("Play (P)"), "primary");
     m_cull->setCheckable(true);
     m_keep->setCheckable(true);
-    for (QPushButton *b : {m_cull, m_keep, m_gimp, m_darktable, m_quick, m_clean, m_adjust, m_play})
+    for (QPushButton *b : {m_cull, m_keep, m_gimp, m_darktable, m_quick, m_adjust, m_play})
         row->addWidget(b);
 
     connect(m_close, &QPushButton::clicked, this, &Lightbox::shut);
@@ -85,7 +102,6 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     connect(m_gimp, &QPushButton::clicked, this, &Lightbox::openInGimp);
     connect(m_darktable, &QPushButton::clicked, this, &Lightbox::openInDarktable);
     connect(m_quick, &QPushButton::clicked, this, &Lightbox::quickJpg);
-    connect(m_clean, &QPushButton::clicked, this, &Lightbox::cleanJpg);
     connect(m_play, &QPushButton::clicked, this, &Lightbox::play);
     connect(m_adjust, &QPushButton::clicked, this, [this](bool on) { adjust(on); });
 
@@ -100,7 +116,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     for (int i = 0; i < Sliders; ++i) {
         if (i == 0 || i == 4) {
             QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
-            heading->setStyleSheet("color: #00FFFF; font-weight: bold; padding-top: 6px;");
+            heading->setStyleSheet("color: " + scheme().accent + "; font-weight: bold; padding-top: 6px;");
             column->addWidget(heading);
         }
         auto *line = new QHBoxLayout;
@@ -123,16 +139,24 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     QPushButton *reset = button(tr("Reset"));
     reset->setFocusPolicy(Qt::NoFocus);
     column->addSpacing(8);
-    column->addWidget(reset);
-    QPushButton *again = button(tr("Clean Again"));
-    again->setObjectName("cleanAgain");
-    again->setFocusPolicy(Qt::NoFocus);
-    again->setToolTip(tr("The cleaning is kept in the project once it is done. This does it afresh."));
-    column->addWidget(again);
-    connect(again, &QPushButton::clicked, this, [this] {
-        if (!m_files.isEmpty())
-            startClean(currentFile(), true);
-    });
+    m_before = button(tr("Before (B)"));
+    m_before->setObjectName("before");
+    m_before->setCheckable(true);
+    m_before->setFocusPolicy(Qt::NoFocus);
+    m_before->setToolTip(tr("The photo as it was: not cleaned, nothing done to its light and colour. Again to come back."));
+    auto *pair = new QHBoxLayout;       // (side by side: the panel has to fit a small window too)
+    pair->setSpacing(6);
+    pair->addWidget(reset);
+    pair->addWidget(m_before);
+    column->addLayout(pair);
+    connect(m_before, &QPushButton::clicked, this, [this](bool on) { before(on); });
+    m_cleanButton = button(tr("Clean (C)"));
+    m_cleanButton->setObjectName("clean");
+    m_cleanButton->setFocusPolicy(Qt::NoFocus);
+    m_cleanButton->setToolTip(tr("Takes the noise off this RAW file and undoes its blur, by what the sensor is. It takes a while, "
+                                 "and is kept in the project once it is done."));
+    column->addWidget(m_cleanButton);
+    connect(m_cleanButton, &QPushButton::clicked, this, &Lightbox::clean);
     m_cleanNote = new QLabel;
     m_cleanNote->setObjectName("cleanNote");
     m_cleanNote->setWordWrap(true);
@@ -147,8 +171,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     connect(m_loader, &Loader::previewReady, this, [this](const QString &file, const QImage &image, int) {
         if (!isVisible())
             return;
-        // Kept if it is the one shown or beside it; one that was asked for and passed by is let go.
-        for (int i = qMax(0, m_index - 1); i <= qMin(m_files.size() - 1, m_index + 1); ++i) {
+        // Kept if it is the one shown or near it; one that was asked for and passed by is let go.
+        for (int i = qMax(0, m_index - Behind); i <= qMin(m_files.size() - 1, m_index + Ahead); ++i) {
             if (m_files[i].filepath == file)
                 m_had.insert(file, image);
         }
@@ -170,6 +194,16 @@ void Lightbox::open(Project *project, const QVector<FileInfo> &files, int index)
     raise();
     setFocus();
     showCurrent();
+    // What is shown of every photo here is got ready behind that, the nearest first: turned to, it is there.
+    for (int away = Ahead + 1; away < m_files.size(); ++away) {
+        for (int i : {m_index + away, m_index - away}) {
+            if (i < 0 || i >= m_files.size())
+                continue;
+            const FileInfo &f = m_files[i];
+            if (f.type != FileType::Other)
+                m_loader->prepareView(f.filepath, m_project->path(), m_bound);
+        }
+    }
 }
 
 void Lightbox::shut()
@@ -182,6 +216,11 @@ void Lightbox::shut()
     m_fitted = QPixmap();
     m_small.reset();
     m_smallOf.clear();
+    m_plain.reset();
+    m_plainOf.clear();
+    m_beforeOn = false;
+    m_beforeImage = QImage();
+    m_beforeOf.clear();
     m_adjusted = QImage();
     dropClean();
     emit closed();
@@ -203,8 +242,8 @@ void Lightbox::ask(int index)
     if (index < 0 || index >= m_files.size())
         return;
     const FileInfo &f = m_files[index];
-    if (f.type == FileType::Video || f.type == FileType::Other || m_had.contains(f.filepath))
-        return;
+    if (f.type == FileType::Other || m_had.contains(f.filepath))
+        return;         // (a video is asked for too: a still of it)
     m_loader->preview(f.filepath, m_project->path(), m_bound, index);
 }
 
@@ -220,7 +259,6 @@ void Lightbox::showCurrent()
     m_darktable->setVisible(photo);
     m_quick->setVisible(photo && !f.isExport);
     const bool raw = f.type == FileType::Raw && !f.isExport;
-    m_clean->setVisible(raw);
     m_adjust->setVisible(raw);
     m_panel->setVisible(raw && m_adjust->isChecked());
     m_play->setVisible(video);
@@ -234,7 +272,7 @@ void Lightbox::showCurrent()
 
     // The ones no longer beside it are let go; the ones beside it are read now, for when they are turned to.
     QSet<QString> near;
-    for (int i = qMax(0, m_index - 1); i <= qMin(m_files.size() - 1, m_index + 1); ++i)
+    for (int i = qMax(0, m_index - Behind); i <= qMin(m_files.size() - 1, m_index + Ahead); ++i)
         near.insert(m_files[i].filepath);
     for (auto it = m_had.begin(); it != m_had.end();) {
         if (near.contains(it.key()))
@@ -243,11 +281,21 @@ void Lightbox::showCurrent()
             it = m_had.erase(it);
     }
     ask(m_index);
-    ask(m_index + 1);
-    ask(m_index - 1);
+    for (int away = 1; away <= Ahead; ++away) {     // the next ones first: that is the way it mostly goes
+        ask(m_index + away);
+        if (away <= Behind)
+            ask(m_index - away);
+    }
     arrange();
     if (m_cleanOf != f.filepath)
         dropClean();            // (another photo's)
+    if (m_plainOf != f.filepath) {
+        m_plain.reset();
+        m_plainOf.clear();
+    }
+    m_beforeOn = false;         // (each photo is come to as it now is)
+    m_before->setChecked(false);
+    cleanState();
     if (m_panel->isVisible()) {
         slidersTo(m_project->look(f.filepath));
         loadSmall();
@@ -297,12 +345,20 @@ void Lightbox::quickJpg()
     const FileInfo f = m_files[m_index];
     if (!f.canThumbnail || f.isExport)
         return;
+    keepLook();
+    const bool raw = f.type == FileType::Raw;
+    if (raw && m_cleanOf == f.filepath && cleaningNow()) {
+        m_saveWhenClean = true;         // it is being cleaned now: exported when that is done
+        m_toaster->show(tr("Still cleaning %1: it will be exported when that is done").arg(f.filename), "info");
+        return;
+    }
     m_busy = true;
+    const std::shared_ptr<CleanedLight> held = raw && m_cleanOf == f.filepath ? m_cleaned : nullptr;
     m_toaster->show(tr("Exporting %1...").arg(f.filename), "info");
     const Project project(m_project->path());
     auto out = std::make_shared<QString>();
     auto error = std::make_shared<QString>();
-    m_loader->run(this, [=] { *out = project.quickJpg(f.filepath, error.get()); }, [=] {
+    m_loader->run(this, [=] { *out = project.quickJpg(f.filepath, error.get(), held.get()); }, [=] {
         m_busy = false;
         if (out->isEmpty()) {
             m_toaster->show(error->isEmpty() ? tr("Quick JPG failed") : *error, "error");
@@ -313,34 +369,29 @@ void Lightbox::quickJpg()
     });
 }
 
-void Lightbox::cleanJpg()
+// The shown RAW file cleaned, because it was asked for: again, if it was cleaned already.
+void Lightbox::clean()
 {
-    if (m_files.isEmpty() || m_busy)
+    if (m_files.isEmpty())
         return;
-    const FileInfo f = m_files[m_index];
-    if (f.type != FileType::Raw || f.isExport)
+    const FileInfo &f = m_files[m_index];
+    if (f.type != FileType::Raw || f.isExport || (m_cleanOf == f.filepath && cleaningNow()))
         return;
-    keepLook();
-    if (m_cleanOf == f.filepath && !m_cleaned && m_cleanStop && !m_cleanStop->load()) {
-        m_saveWhenClean = true;         // it is being cleaned now: saved when that is done
-        m_toaster->show(tr("Still cleaning %1: it will be saved when that is done").arg(f.filename), "info");
-        return;
-    }
-    m_busy = true;
-    const std::shared_ptr<CleanedLight> held = m_cleanOf == f.filepath ? m_cleaned : nullptr;
-    m_toaster->show(held ? tr("Saving %1...").arg(f.filename) : tr("Cleaning %1... this takes a little while").arg(f.filename), "info");
-    const Project project(m_project->path());
-    auto out = std::make_shared<QString>();
-    auto error = std::make_shared<QString>();
-    m_loader->run(this, [=] { *out = project.cleanJpg(f.filepath, error.get(), {}, held.get()); }, [=] {
-        m_busy = false;
-        if (out->isEmpty()) {
-            m_toaster->show(error->isEmpty() ? tr("Clean JPG failed") : tr("Clean JPG: %1").arg(*error), "error");
-            return;
-        }
-        m_toaster->show(tr("Cleaned %1 to Exports/").arg(QFileInfo(*out).fileName()), "success");
-        emit exported();
-    });
+    const bool again = (m_cleaned && m_cleanOf == f.filepath) || hasKeptCleaning(f.filepath, m_project->path());
+    if (!m_panel->isVisible())
+        m_toaster->show(tr("Cleaning %1... this takes a little while").arg(f.filename), "info");
+    startClean(f.filepath, again);
+}
+
+bool Lightbox::cleaningNow() const
+{
+    return !m_cleanOf.isEmpty() && !m_cleaned && m_cleanStop && !m_cleanStop->load();
+}
+
+bool Lightbox::showsAdjusted() const
+{
+    const QString file = currentFile();
+    return m_adjustedOf == file && !m_adjusted.isNull() && (m_panel->isVisible() || (m_cleaned && m_cleanOf == file));
 }
 
 // ---- light and colour ---------------------------------------------------------------------
@@ -406,40 +457,82 @@ void Lightbox::keepLook()
 void Lightbox::loadSmall()
 {
     const QString file = currentFile();
-    if (m_cleanOf != file)
+    // Cleaned before, and kept: read back, and that is what the sliders work on. A file that
+    // was not is cleaned when that is asked for (the panel's button, C), not on its own.
+    if (m_cleanOf != file && hasKeptCleaning(file, m_project->path()))
         startClean(file);
+    cleanState();
     if (m_smallOf == file && m_small) {
         render();
         return;
     }
-    // Something to move the sliders on at once: the file as it is, small. The cleaned one takes its place when it is ready.
     m_small.reset();
     m_smallOf = file;
     m_adjusted = QImage();
-    const Brightness mode = cleanBrightness();
-    auto made = std::make_shared<std::shared_ptr<SmallRaw>>();
-    m_loader->run(this, [=] {
-        RawFile raw(file);
-        Grid half[3];
-        if (!raw.isOpen() || !raw.linear(nullptr, half, true))
-            return;
-        auto small = std::make_shared<SmallRaw>();
-        const int by = qMax(1, qMax(half[0].w, half[0].h) / 1400);
-        for (int c = 0; c < 3; ++c)
-            small->srgb[c] = shrunk(half[c], by);
-        small->frame = raw.frame();
-        small->frame.mosaic.clear();
-        toSrgb(small->srgb, small->frame);
-        small->gain = baseGain(small->srgb, mode, mode == Brightness::Camera ? rawPreview(file, 512) : QImage());
-        *made = small;
-    }, [=] {
+    loadPlain(file, [this, file] {
         if (m_smallOf != file || (m_cleaned && m_cleanOf == file))
             return;         // another photo has been turned to since, or the cleaned one is here already
-        m_small = *made;
+        m_small = m_plainOf == file ? m_plain : nullptr;
         if (!m_small)
             m_toaster->show(tr("This RAW file cannot be adjusted here"), "error");
         render();
     });
+}
+
+void Lightbox::loadPlain(const QString &file, std::function<void()> then)
+{
+    if (m_plainOf == file && m_plain) {
+        then();
+        return;
+    }
+    const Brightness mode = cleanBrightness();
+    auto made = std::make_shared<std::shared_ptr<SmallRaw>>();
+    m_loader->run(this, [=] { *made = readSmall(file, mode); }, [=] {
+        if (currentFile() == file) {
+            m_plain = *made;
+            m_plainOf = file;
+        }
+        then();
+    });
+}
+
+// The photo as it was: the file as it is, with nothing done to its light and colour.
+void Lightbox::before(bool on)
+{
+    const QString file = currentFile();
+    m_beforeOn = on && showsAdjusted();
+    m_before->setChecked(m_beforeOn);
+    if (m_beforeOn && m_beforeOf != file) {
+        m_beforeImage = QImage();
+        m_beforeOf.clear();
+        loadPlain(file, [this, file] {
+            if (currentFile() != file || m_plainOf != file || !m_plain)
+                return;
+            const std::shared_ptr<SmallRaw> plain = m_plain;
+            auto image = std::make_shared<QImage>();
+            m_loader->run(this, [=] { *image = developed(plain->srgb, plain->frame, plain->gain, Look()); }, [=] {
+                if (currentFile() != file)
+                    return;
+                m_beforeImage = *image;
+                m_beforeOf = file;
+                m_fittedOf.clear();
+                update();
+            });
+        });
+    }
+    m_fittedOf.clear();
+    update();
+}
+
+// What the panel says of the shown file's cleaning when nothing else is saying it, and what its button is for.
+void Lightbox::cleanState()
+{
+    const QString file = currentFile();
+    const bool cleaned = m_cleaned && m_cleanOf == file, cleaning = m_cleanOf == file && cleaningNow();
+    m_cleanButton->setEnabled(!cleaning);
+    m_cleanButton->setText(cleaning ? tr("Cleaning...") : cleaned ? tr("Clean Again") : tr("Clean (C)"));
+    if (!cleaned && !cleaning && (m_cleanOf != file || m_cleanOf.isEmpty()))
+        m_cleanNote->setText(tr("Not cleaned. Clean (C) takes the noise off and undoes the blur: it takes a while, once."));
 }
 
 void Lightbox::dropClean()
@@ -450,6 +543,8 @@ void Lightbox::dropClean()
     m_cleaned.reset();
     m_cleanOf.clear();
     m_saveWhenClean = false;
+    if (!m_files.isEmpty())
+        cleanState();
 }
 
 // The file cleaned and sharpened, once: the sliders then work on that, the lightbox
@@ -461,6 +556,7 @@ void Lightbox::startClean(const QString &file, bool again)
     m_cleanStop = std::make_shared<std::atomic_bool>(false);
     const QString project = m_project->path();
     m_cleanNote->setText(!again && hasKeptCleaning(file, project) ? tr("Reading the cleaned picture...") : tr("Cleaning... the picture shown is not cleaned yet"));
+    cleanState();
     const std::shared_ptr<std::atomic_bool> stop = m_cleanStop;
     const Brightness mode = cleanBrightness();
     auto light = std::make_shared<std::shared_ptr<CleanedLight>>();
@@ -475,8 +571,10 @@ void Lightbox::startClean(const QString &file, bool again)
         };
         // cleaned before, and kept: read back. If not (or it is to be done again), cleaned now, and kept.
         *light = std::make_shared<CleanedLight>(again ? CleanedLight() : keptLight(file, project, mode));
-        if ((*light)->isNull())
+        if ((*light)->isNull()) {
+            const Foreground waitedFor;     // (what is being cleaned behind the window's back gives way)
             *light = std::make_shared<CleanedLight>(cleanLight(file, mode, said, stop.get(), project));
+        }
         if ((*light)->isNull())
             return;
         // a copy of it small enough to develop again as a slider moves
@@ -493,18 +591,23 @@ void Lightbox::startClean(const QString &file, bool again)
         if (!*light || (*light)->isNull()) {
             m_cleanNote->setText(tr("Not cleaned: %1").arg(*light ? (*light)->error : QString()));
             m_cleanStop.reset();
+            const bool wanted = m_saveWhenClean;
             m_saveWhenClean = false;
-            return;         // (the sliders go on working on the file as it is)
+            cleanState();
+            if (wanted)
+                quickJpg();     // (as it is, then)
+            return;             // (the sliders go on working on the file as it is)
         }
         m_cleaned = *light;
         m_small = *small;
         m_smallOf = file;
-        m_cleanNote->setText(m_cleaned->blur > 0 ? tr("Cleaned and sharpened, and kept so in the project. Clean JPG (C) exports it.")
-                                               : tr("Cleaned (too few clean edges to sharpen by), and kept so in the project. Clean JPG (C) exports it."));
+        m_cleanNote->setText(m_cleaned->blur > 0 ? tr("Cleaned and sharpened, and kept so in the project. Quick JPG (J) exports it.")
+                                               : tr("Cleaned (too few clean edges to sharpen by), and kept so in the project. Quick JPG (J) exports it."));
+        cleanState();
         render();
         if (m_saveWhenClean) {
             m_saveWhenClean = false;
-            cleanJpg();
+            quickJpg();
         }
     });
 }
@@ -652,8 +755,9 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
     case Qt::Key_G: openInGimp(); break;
     case Qt::Key_D: openInDarktable(); break;
     case Qt::Key_J: quickJpg(); break;
-    case Qt::Key_C: cleanJpg(); break;
+    case Qt::Key_C: clean(); break;
     case Qt::Key_A: adjust(!m_adjust->isChecked()); break;
+    case Qt::Key_B: before(!m_beforeOn); break;
     case Qt::Key_P:
     case Qt::Key_Return:
     case Qt::Key_Enter: play(); break;
@@ -667,7 +771,7 @@ void Lightbox::contextMenuEvent(QContextMenuEvent *event)
         return;
     const FileInfo &f = m_files[m_index];
     // What is copied is what is shown: the cleaned and adjusted picture, if that is what is on the screen.
-    const bool adjusted = m_adjustedOf == f.filepath && !m_adjusted.isNull() && (m_panel->isVisible() || (m_cleaned && m_cleanOf == f.filepath));
+    const bool adjusted = showsAdjusted();
     QMenu *menu = photoMenu(this, f.filepath, f.canThumbnail, m_loader, m_toaster, adjusted ? m_adjusted : QImage());
     if (f.isExport) {
         const QString path = f.filepath;
@@ -690,6 +794,8 @@ void Lightbox::mousePressEvent(QMouseEvent *event)
     }
     if (!photo.contains(event->pos()) && event->pos().y() < m_name->y() - 8)
         shut();
+    else if (photo.contains(event->pos()) && !m_files.isEmpty() && m_files[m_index].type == FileType::Video)
+        play();         // a click on a video's still plays it
 }
 
 QRect Lightbox::pictureArea() const
@@ -729,16 +835,24 @@ void Lightbox::paintEvent(QPaintEvent *)
     const FileInfo &f = m_files[m_index];
     const QRect area = pictureArea();
     p.setPen(QColor(colour::silver));
-    if (!f.canThumbnail) {
+    const bool video = f.type == FileType::Video;
+    const auto still = video ? m_had.constFind(f.filepath) : m_had.constEnd();
+    if (!f.canThumbnail && (still == m_had.constEnd() || still->isNull())) {
         QFont big = font();
         big.setPixelSize(22);
         p.setFont(big);
-        p.drawText(area, Qt::AlignCenter, f.type == FileType::Video ? tr("Video: %1\n\nP plays it in your video player").arg(f.shown()) : f.shown());
+        // (a video without a still: none was made yet, or there is no ffmpeg to make one)
+        p.drawText(area, Qt::AlignCenter, video ? tr("Video: %1\n\nP plays it in your video player").arg(f.shown()) : f.shown());
         return;
     }
     const QImage *it = nullptr;
-    if (m_adjustedOf == f.filepath && !m_adjusted.isNull() && (m_panel->isVisible() || (m_cleaned && m_cleanOf == f.filepath))) {
-        it = &m_adjusted;       // cleaned (once it is), with the sliders' Look on
+    const bool asItWas = m_beforeOn && showsAdjusted() && m_beforeOf == f.filepath && !m_beforeImage.isNull();
+    if (video) {
+        it = &*still;
+    } else if (asItWas) {
+        it = &m_beforeImage;    // the file as it is: not cleaned, no Look
+    } else if (showsAdjusted()) {
+        it = &m_adjusted;       // cleaned (if it was), with the sliders' Look on
     } else {
         const auto had = m_had.constFind(f.filepath);
         if (had == m_had.constEnd()) {
@@ -752,16 +866,44 @@ void Lightbox::paintEvent(QPaintEvent *)
         return;
     }
     const qreal dpr = devicePixelRatioF();
-    if (m_fittedOf != f.filepath || m_fittedIn != area.size() || m_fitted.isNull()) {
+    const QString shown = f.filepath + (asItWas ? QStringLiteral("\nbefore") : QString());
+    if (m_fittedOf != shown || m_fittedIn != area.size() || m_fitted.isNull()) {
         const QSize target = it->size().scaled(area.size() * dpr, Qt::KeepAspectRatio);
         const QImage fitted = target.width() < it->width() ? it->scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation) : *it;
         m_fitted = QPixmap::fromImage(fitted);
         m_fitted.setDevicePixelRatio(dpr);
-        m_fittedOf = f.filepath;
+        m_fittedOf = shown;
         m_fittedIn = area.size();
     }
     const QSize size = m_fitted.size() / dpr;
-    p.drawPixmap(area.center().x() - size.width() / 2, area.center().y() - size.height() / 2, m_fitted);
+    const QRect at(area.center() - QPoint(size.width() / 2, size.height() / 2), size);
+    p.drawPixmap(at.topLeft(), m_fitted);
+    if (video) {
+        // what says it is a video, and that it plays: a triangle in a ring, and a line under it
+        const int r = qBound(24, qMin(at.width(), at.height()) / 8, 64);
+        const QPoint c = at.center();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(Qt::white, 3));
+        p.setBrush(QColor(0, 0, 0, 140));
+        p.drawEllipse(c, r, r);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::white);
+        const QPointF triangle[3] = {QPointF(c.x() - r * 0.3, c.y() - r * 0.45), QPointF(c.x() - r * 0.3, c.y() + r * 0.45), QPointF(c.x() + r * 0.5, c.y())};
+        p.drawPolygon(triangle, 3);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setBrush(Qt::NoBrush);
+    } else if (m_beforeOn && showsAdjusted()) {
+        // which of the two is on the screen is said on it
+        QFont tag = font();
+        tag.setPixelSize(13);
+        tag.setBold(true);
+        p.setFont(tag);
+        const QString text = asItWas ? tr("BEFORE") : tr("BEFORE...");
+        const QRect box(at.left() + 10, at.top() + 10, p.fontMetrics().horizontalAdvance(text) + 16, 24);
+        p.fillRect(box, QColor(0, 0, 0, 190));
+        p.setPen(QColor(scheme().mark));
+        p.drawText(box, Qt::AlignCenter, text);
+    }
     if (f.culled) {
         p.setPen(QPen(QColor(colour::danger), 4));
         p.drawRect(QRect(area.center() - QPoint(size.width() / 2, size.height() / 2), size).adjusted(-3, -3, 2, 2));

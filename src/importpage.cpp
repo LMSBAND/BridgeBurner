@@ -180,7 +180,7 @@ ImportPage::ImportPage(Loader *loader, Toaster *toaster, QWidget *parent) : QWid
     auto *existingBox = new QVBoxLayout(m_existingGroup);
     existingBox->setContentsMargins(0, 0, 0, 0);
     existingBox->addWidget(label(tr("Select Project")));
-    m_existingProject = new QComboBox;
+    m_existingProject = dropdown();
     m_existingProject->setMaximumWidth(520);
     existingBox->addWidget(m_existingProject);
     m_existingInfo = label(QString(), "help");
@@ -222,7 +222,7 @@ ImportPage::ImportPage(Loader *loader, Toaster *toaster, QWidget *parent) : QWid
     auto *conversionBox = new QVBoxLayout(m_conversion);
     conversionBox->setContentsMargins(26, 0, 0, 0);
     conversionBox->addWidget(label(tr("Conversion Preset")));
-    m_preset = new QComboBox;
+    m_preset = dropdown();
     m_preset->setMaximumWidth(520);
     for (const Preset &p : presets())
         m_preset->addItem(QStringLiteral("%1  (%2)").arg(p.name, p.group), p.id);

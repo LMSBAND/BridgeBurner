@@ -38,6 +38,10 @@ struct RawFrame {
 // (error then says which). As long as the file takes: not for the window's thread.
 RawFrame readRaw(const QString &path, QString *error = nullptr);
 
+// The ISO a RAW file says it was taken at, from what the file says of itself:
+// the picture is not read, so it is quick. 0: it does not say, or cannot be read.
+float rawIso(const QString &path);
+
 // A RAW file held open, for LibRaw to develop: its own readings, or others put in their place.
 class RawFile
 {

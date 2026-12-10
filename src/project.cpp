@@ -344,53 +344,51 @@ QString Project::tiffForGimp(const QString &raw, bool rebuild, QString *error) c
     return fail(QStringLiteral("Conversion failed - no output file created"));
 }
 
-QString Project::quickJpg(const QString &filepath, QString *error) const
+QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held) const
 {
-    const QString out = m_path + "/" + kExportsDir + "/" + stemOf(filepath) + ".jpg";
-    return exportFullJpeg(filepath, out, error) ? out : QString();
-}
+    const QString stem = m_path + "/" + kExportsDir + "/" + stemOf(filepath), out = stem + ".jpg";
+    if (!isRawExt(extOf(filepath)))
+        return exportFullJpeg(filepath, out, error) ? out : QString();
 
-QString Project::cleanJpg(const QString &filepath, QString *error, const std::function<void(int)> &said, const CleanedLight *held) const
-{
-    Cleaned cleaned;
-    if (held && !held->isNull()) {
-        cleaned.picture = developed(held->srgb, held->frame, held->gain, look(filepath));
-        if (cleanSideBySide())
-            cleaned.original = originalPicture(filepath, held->gain);
-    } else {
-        // cleaned before, and kept: read back. If not, cleaned now, and kept.
-        CleanedLight light = keptLight(filepath, m_path, cleanBrightness());
-        if (light.isNull())
-            light = cleanLight(filepath, cleanBrightness(), said, nullptr, m_path);
-        cleaned.error = light.error;
-        if (!light.isNull()) {
-            cleaned.picture = developed(light.srgb, light.frame, light.gain, look(filepath));
-            if (cleanSideBySide())
-                cleaned.original = originalPicture(filepath, light.gain);
+    const Look how = look(filepath);
+    CleanedLight read;
+    const CleanedLight *light = held && !held->isNull() ? held : nullptr;
+    if (!light) {
+        read = keptLight(filepath, m_path, cleanBrightness());     // cleaned before, and kept
+        if (!read.isNull())
+            light = &read;
+    }
+    if (!light && (!how.isPlain() || findDarktableCli().isEmpty())) {
+        read = plainLight(filepath, cleanBrightness());             // not cleaned: as it is, with its Look
+        if (read.isNull()) {
+            if (error)
+                *error = read.error;
+            return QString();
         }
+        light = &read;
     }
-    if (cleaned.picture.isNull()) {
-        if (error)
-            *error = cleaned.error;
-        return QString();
-    }
-    const QString stem = m_path + "/" + kExportsDir + "/" + stemOf(filepath);
-    const QString out = stem + "_clean.jpg";
-    bool ok = saveJpeg(cleaned.picture, out, 95);
-    if (ok && !cleaned.original.isNull()) {
-        // the original on the left, a thin gap, the cleaned one on the right
-        const int gap = qMax(4, cleaned.picture.width() / 200);
-        QImage both(cleaned.original.width() + gap + cleaned.picture.width(), qMax(cleaned.original.height(), cleaned.picture.height()), QImage::Format_RGB888);
-        both.fill(Qt::black);
-        QPainter p(&both);
-        p.drawImage(0, 0, cleaned.original);
-        p.drawImage(cleaned.original.width() + gap, 0, cleaned.picture);
-        p.end();
-        ok = saveJpeg(both, stem + "_clean_sidebyside.jpg", 95);
+    if (!light)
+        return exportFullJpeg(filepath, out, error) ? out : QString();
+
+    const QImage picture = developed(light->srgb, light->frame, light->gain, how);
+    bool ok = saveJpeg(picture, out, 95);
+    if (ok && cleanSideBySide()) {
+        // the original on the left, a thin gap, the picture as it now is on the right
+        const QImage original = originalPicture(filepath, light->gain);
+        if (!original.isNull()) {
+            const int gap = qMax(4, picture.width() / 200);
+            QImage both(original.width() + gap + picture.width(), qMax(original.height(), picture.height()), QImage::Format_RGB888);
+            both.fill(Qt::black);
+            QPainter p(&both);
+            p.drawImage(0, 0, original);
+            p.drawImage(original.width() + gap, 0, picture);
+            p.end();
+            ok = saveJpeg(both, stem + "_sidebyside.jpg", 95);
+        }
     }
     if (!ok) {
         if (error)
-            *error = QStringLiteral("The cleaned picture could not be written");
+            *error = QStringLiteral("The picture could not be written");
         return QString();
     }
     return out;
@@ -399,7 +397,7 @@ QString Project::cleanJpg(const QString &filepath, QString *error, const std::fu
 QString Project::originalOf(const QString &exportPath) const
 {
     QString stem = stemOf(QFileInfo(exportPath).fileName());
-    for (const char *made : {"_clean_sidebyside", "_clean"}) {
+    for (const char *made : {"_clean_sidebyside", "_sidebyside", "_clean"}) {
         if (stem.endsWith(QLatin1String(made), Qt::CaseInsensitive)) {
             stem.chop(int(qstrlen(made)));
             break;

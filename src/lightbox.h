@@ -1,10 +1,16 @@
 // The lightbox: one photo filling the window, and the keys to go through them
 // with. Left and right move, X culls, K keeps (each goes on to the next),
 // Space turns a cull around, G, D and J hand the photo to GIMP, to darktable,
-// and to the Exports folder as a JPEG. For a RAW file, C makes a cleaned JPEG
-// (clean.h) and A puts out sliders for its light and colour (light.h): the file
-// is cleaned then, once, and it is the cleaned picture that the sliders work on
-// and the lightbox shows. Nothing is written until a Clean JPG is asked for.
+// and to the Exports folder as a JPEG. For a RAW file, A puts out sliders for
+// its light and colour (light.h) and C cleans it (clean.h): the noise off and
+// the blur undone, which takes a while and so is done only when asked for,
+// once: it is kept in the project, and from then on the cleaned picture is
+// what the sliders work on, what the lightbox shows and what a Quick JPG is
+// made of. B shows the photo as it was before any of that, and again takes it
+// back. What is shown of a photo is kept by the project at the size it was
+// shown at (images.h), and the ones around the photo that is shown are read
+// ahead, so that turning to them shows them at once. A video is shown by a
+// still of it, and is not opened until it is played.
 #pragma once
 
 #include "project.h"
@@ -15,6 +21,7 @@
 #include <QWidget>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 class QLabel;
@@ -42,7 +49,7 @@ public:
 
 signals:
     void changed();         // a photo was culled or kept
-    void exported();        // a Quick JPG or a Clean JPG was made
+    void exported();        // a Quick JPG was made
     void closed();
     void originalAsked(const QString &exportPath);     // the photo an export was made from is wanted
 
@@ -59,11 +66,17 @@ private:
     void step(int by);
     void mark(bool culled);
     void quickJpg();
-    void cleanJpg();
+    void clean();               // the shown RAW file cleaned now (again, if it was already)
     void adjust(bool on);       // the sliders put out or away
-    void loadSmall();           // the shown RAW file read small, for the sliders to work on: quickly as it is, then cleaned
+    void loadSmall();           // the shown RAW file read small, for the sliders to work on: as it is, or cleaned if it was
+    void loadPlain(const QString &file, std::function<void()> then);    // ...as it is, small: then() when it is here (or cannot be)
     void startClean(const QString &file, bool again = false);     // again: even if its cleaning was kept
     void dropClean();
+    void cleanState();          // what the panel says of the cleaning, and what its button does
+    void before(bool on);       // the photo as it was, shown in place of what was made of it
+    bool showsAdjusted() const; // what is shown is the picture made here (cleaned, or with the sliders' Look), not the camera's
+    bool cleaningNow() const;
+    enum { Behind = 2, Ahead = 3 };     // how many photos either side of the one shown are kept read
     void render();              // it developed with the sliders' Look: what is then shown
     void lookChanged();
     void keepLook();            // a changed Look written to the project now, if one is waiting to be
@@ -90,11 +103,11 @@ private:
     QDateTime m_editedAt;               // when darktable last wrote the shown photo's sidecar, as of when it was read
 
     QLabel *m_name, *m_counter;
-    QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_clean, *m_play;
+    QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_play;
     QWidget *m_actions;
 
     enum { Sliders = 8 };
-    QPushButton *m_adjust;
+    QPushButton *m_adjust, *m_cleanButton, *m_before;
     QWidget *m_panel;
     QSlider *m_sliders[Sliders];
     QLabel *m_values[Sliders];
@@ -110,7 +123,12 @@ private:
     std::shared_ptr<CleanedLight> m_cleaned;    // the shown RAW file cleaned and sharpened, whole, once that is done
     QString m_cleanOf;                          // the file that is being cleaned, or was
     std::shared_ptr<std::atomic_bool> m_cleanStop;
-    bool m_saveWhenClean = false;               // a Clean JPG was asked for while it was still being cleaned
+    bool m_saveWhenClean = false;               // a Quick JPG was asked for while it was still being cleaned
+    std::shared_ptr<SmallRaw> m_plain;          // the shown RAW file as it is (not cleaned), small (m_plainOf says which)
+    QString m_plainOf;
+    bool m_beforeOn = false;                    // the photo as it was is what is shown
+    QImage m_beforeImage;                       // ...this (m_beforeOf says of which)
+    QString m_beforeOf;
 };
 
 }  // namespace bb

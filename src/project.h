@@ -79,17 +79,18 @@ public:
     QVector<GimpChoice> gimpChoices(const QString &filepath) const;
     // The TIFF of a RAW, in .gimp_temp, made by darktable-cli unless one is there that is newer than the RAW. Takes a while.
     QString tiffForGimp(const QString &raw, bool rebuild, QString *error) const;
-    // A full-size JPEG in Exports (with darktable's edits). Takes a while. "": it failed.
-    QString quickJpg(const QString &filepath, QString *error) const;
-    // A RAW file with its noise taken off and its blur undone (clean.h) and its Look put on,
-    // as a full-size JPEG in Exports: "x_clean.jpg". If the settings ask for it, another
-    // beside it with the original on the left: "x_clean_sidebyside.jpg".
-    // Returns where the first is; "": it could not be made (error says why).
-    // said: how far along, 0 to 100. A while, on every core: not for the window's thread.
-    // held: the file cleaned already (clean.h), if it is: then there is only the developing and the writing to do.
-    QString cleanJpg(const QString &filepath, QString *error, const std::function<void(int)> &said = {}, const struct CleanedLight *held = nullptr) const;
-    // The project's own file that an export was made from: Exports/x.jpg, x_clean.jpg and
-    // x_clean_sidebyside.jpg are all of x, the RAW one if there are several. "": none here is.
+    // A full-size JPEG in Exports, "x.jpg", of the photo as it now is. Takes a while. "": it failed.
+    // A RAW file that was cleaned here (clean.h) or had its light and colour set (light.h)
+    // is developed here, cleaned if it was and with its Look: what was done to it is kept
+    // with the file, so there is nothing to do again. If the settings ask for it, another
+    // is put beside it with the original on the left: "x_sidebyside.jpg". A RAW file nothing
+    // was done to here is darktable's to develop (with what was edited there), or, on a
+    // machine without darktable, developed here as it is.
+    // held: the file's cleaned light (clean.h), if the caller has it: then it is not read again.
+    QString quickJpg(const QString &filepath, QString *error, const struct CleanedLight *held = nullptr) const;
+    // The project's own file that an export was made from: Exports/x.jpg and x_sidebyside.jpg
+    // (and the x_clean.jpg and x_clean_sidebyside.jpg that used to be made) are all of x,
+    // the RAW one if there are several. "": none here is.
     QString originalOf(const QString &exportPath) const;
     // What a photo's light and colour are set to (light.h), kept in the project's metadata by the file's name.
     Look look(const QString &filepath) const;

@@ -26,6 +26,7 @@ namespace bb {
 class FlowLayout;
 class ImportPage;
 class Lightbox;
+class BackgroundCleaner;
 class Loader;
 class Toaster;
 
@@ -136,6 +137,8 @@ public:
 signals:
     void libraryChanged();
     void updatesAsked();
+    void coloursPicked(const QString &name);
+    void backgroundChanged();       // cleaning in the background was turned on or off, or its ISO changed
 
 private:
     Loader *m_loader;
@@ -143,6 +146,9 @@ private:
     QLineEdit *m_library;
     QLabel *m_ffmpeg;
     QComboBox *m_brightness;
+    QComboBox *m_colours;
+    QCheckBox *m_background;
+    QComboBox *m_backgroundIso;
     QCheckBox *m_sideBySide;
 };
 
@@ -175,6 +181,7 @@ private:
     SettingsPage *m_settings;
     Lightbox *m_lightbox;
     QPushButton *m_navProjects, *m_navImport, *m_navSettings;
+    BackgroundCleaner *m_cleaner;
 };
 
 }  // namespace bb

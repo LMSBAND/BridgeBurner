@@ -100,6 +100,20 @@ bool hasKeptCleaning(const QString &rawPath, const QString &projectPath);
 CleanedLight keptLight(const QString &rawPath, const QString &projectPath, Brightness brightness = Brightness::Camera);
 // The file as it was (not cleaned, not sharpened, no Look), developed as bright as `gain`.
 QImage originalPicture(const QString &rawPath, double gain);
+// The file's light as it is, neither cleaned nor sharpened: for a picture of a file
+// that was not cleaned, with its Look. A few seconds.
+CleanedLight plainLight(const QString &rawPath, Brightness brightness = Brightness::Camera);
+
+// A cleaning takes every core. One that somebody is waiting for (the lightbox's)
+// comes before those that nobody is (the background's, see BackgroundCleaner):
+// while a Foreground lives, the others give way.
+struct Foreground {
+    Foreground();
+    ~Foreground();
+    Foreground(const Foreground &) = delete;
+    Foreground &operator=(const Foreground &) = delete;
+};
+bool foregroundCleaning();
 
 // All of it, to a finished picture: upright, sRGB.
 struct CleanOptions {

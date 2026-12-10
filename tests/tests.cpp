@@ -1,4 +1,5 @@
 // Bridge Burner's tests: one program, no framework. packaging/local.sh test [name]
+#include "cleaner.h"
 #include "apps.h"
 #include "clean.h"
 #include "config.h"
@@ -15,6 +16,9 @@
 #include "updater.h"
 #include "widgets.h"
 
+#include <QListView>
+#include <QSettings>
+#include <QComboBox>
 #include <QApplication>
 #include <QBuffer>
 #include <QDir>
@@ -236,6 +240,61 @@ static void test_images()
     CHECK_EQ(thumbnail(project + "/Other/notes.txt", project), QString());
     CHECK_EQ(preview(raw, project, 100).size(), QSize(66, 100));
     CHECK_EQ(preview(turned, project).size(), QSize(600, 800));
+
+    // what the lightbox shows is kept at the size it was shown at, when that is smaller than the file (or it is out of a RAW file)
+    CHECK(QFile::exists(previewFile(raw, project, 100)));
+    CHECK_EQ(QImage(previewFile(raw, project, 100)).size(), QSize(66, 100));
+    CHECK_EQ(preview(raw, project, 100).size(), QSize(66, 100));            // (read back)
+    CHECK_EQ(preview(upright, project, 2000).size(), QSize(800, 600));
+    CHECK(!QFile::exists(previewFile(upright, project, 2000)));             // as large as it is shown: its own file is as quick
+    CHECK(QDir(project + "/.previews").entryList({"*_p0.jpg"}).isEmpty());  // (asked for whole, nothing is kept)
+    CHECK_EQ(preview(upright, project, 400).size(), QSize(400, 300));
+    const QString kept400 = previewFile(upright, project, 400);
+    CHECK(QFile::exists(kept400));
+    {   // it is the kept one that is read: something else put in its place is what comes back
+        QImage other(40, 30, QImage::Format_RGB888);
+        other.fill(Qt::red);
+        CHECK(saveJpeg(other, kept400, 90));
+        CHECK_EQ(preview(upright, project, 400).size(), QSize(40, 30));
+    }
+    CHECK_EQ(preview(upright, project, 200).size(), QSize(200, 150));       // another size of window: the earlier one goes
+    CHECK(QFile::exists(previewFile(upright, project, 200)) && !QFile::exists(kept400));
+    setWritten(upright, QDateTime::currentDateTime().addSecs(-7200));       // the file changed: another one is made of it
+    CHECK(previewFile(upright, project, 200) != kept400.left(kept400.size() - 9) + "_p200.jpg");
+    CHECK(!QFile::exists(previewFile(upright, project, 200)));
+
+    // a video is shown by a still of it, which ffmpeg takes: none without ffmpeg
+    const QString video = project + "/Video/clip.mov";
+    put(video, "not really a video");
+    CHECK(preview(video, project, 900).isNull());
+    CHECK_EQ(thumbnail(video, project), QString());
+#ifndef Q_OS_WIN
+    {
+        // (an ffmpeg of the test's own: whatever it is asked, the still it writes is this one)
+        QTemporaryDir bin;
+        QImage frame(640, 360, QImage::Format_RGB888);
+        frame.fill(QColor(30, 90, 160));
+        CHECK(saveJpeg(frame, bin.path() + "/still.jpg", 90));
+        put(bin.path() + "/ffmpeg", "#!/bin/sh\nfor last; do :; done\necho \"$@\" >> \"" + bin.path().toUtf8() + "/asked\"\ncp \""
+                                        + bin.path().toUtf8() + "/still.jpg\" \"$last\"\n");
+        QFile::setPermissions(bin.path() + "/ffmpeg", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QByteArray was = qgetenv("PATH");
+        qputenv("PATH", bin.path().toUtf8() + ":" + was);
+        CHECK_EQ(preview(video, project, 2500).size(), QSize(640, 360));
+        CHECK(QFile::exists(previewFile(video, project, VideoStillSize)));      // kept small, whatever the window's size
+        QFile asked(bin.path() + "/asked");
+        CHECK(asked.open(QIODevice::ReadOnly));
+        const QString first = QString::fromUtf8(asked.readAll());
+        CHECK(first.contains("-frames:v 1") && first.contains(video) && first.contains("scale=w='min(1280,iw)':h='min(1280,ih)'"));
+        CHECK_EQ(first.count('\n'), 1);
+        CHECK_EQ(preview(video, project, 2500).size(), QSize(640, 360));         // the kept one: ffmpeg is not asked again
+        asked.seek(0);
+        CHECK_EQ(asked.readAll().count('\n'), 1);
+        const QString still = thumbnail(video, project);
+        CHECK_EQ(QImage(still).size(), QSize(300, 168));
+        qputenv("PATH", was);
+    }
+#endif
 
     // a full-size JPEG of what is not a RAW
     QString error;
@@ -750,6 +809,24 @@ static double rmsBetween(const Grid &a, const Grid &b)
     return std::sqrt(sum / double(a.v.size()));
 }
 
+// Events gone through for a while, or until something is so.
+static void wait(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+static bool waitFor(const std::function<bool()> &done, int ms = 15000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!done() && t.elapsed() < ms)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    return done();
+}
+
 static void test_clean()
 {
     // the filters: a flat picture stays flat, a point spreads evenly and none of it is lost
@@ -845,9 +922,23 @@ static void test_clean()
     CHECK(whole.blur > 0);
     const Project p(path);
     QString error;
-    const QString made = p.cleanJpg(path + "/RAW/made_0001.dng", &error);
-    CHECK_EQ(made, path + "/Exports/made_0001_clean.jpg");
+    // A Quick JPG of a RAW file nothing was done to here, on a machine without darktable: developed here, as it is
+    CHECK(p.look(path + "/RAW/made_0001.dng").isPlain() && !hasKeptCleaning(path + "/RAW/made_0001.dng", path));
+    const QString made = p.quickJpg(path + "/RAW/made_0001.dng", &error);
+    CHECK_EQ(made, path + "/Exports/made_0001.jpg");
     CHECK(error.isEmpty());
+    const QImage asItIs(made);
+    CHECK_EQ(asItIs.size(), QSize(w, h));
+    CHECK(!plainLight(path + "/RAW/made_0001.dng").isNull());
+    CHECK(developed(plainLight(path + "/RAW/made_0001.dng").srgb, plainLight(path + "/RAW/made_0001.dng").frame,
+                    plainLight(path + "/RAW/made_0001.dng").gain, Look()).size() == QSize(w, h));
+    CHECK(rawIso(path + "/RAW/made_0001.dng") >= 0);
+    CHECK_EQ(rawIso(path + "/RAW/none.dng"), 0.0f);
+    // ...and of one that was cleaned (and the cleaning kept in the project): the cleaned picture
+    CHECK(!cleanLight(path + "/RAW/made_0001.dng", cleanBrightness(), {}, nullptr, path).isNull());
+    CHECK(hasKeptCleaning(path + "/RAW/made_0001.dng", path));
+    CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error), made);
+    CHECK(QImage(made) != asItIs);
     CHECK_EQ(QImage(made).size(), QSize(w, h));
     // Our own developing against LibRaw's of the same file, both brightened to fill the range: the same picture, near enough
     {
@@ -876,14 +967,14 @@ static void test_clean()
         CHECK(held.frame.mosaic.isEmpty());
         CHECK(developed(held.srgb, held.frame, held.gain, Look()) == whole.picture);
         QFile::remove(made);
-        CHECK_EQ(p.cleanJpg(path + "/RAW/made_0001.dng", &error, {}, &held), made);
+        CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error, &held), made);
         CHECK_EQ(QImage(made).size(), QSize(w, h));
         CHECK_EQ(originalPicture(path + "/RAW/made_0001.dng", held.gain).size(), QSize(w, h));
     }
     // a cleaning kept in the project: read back, it is the same picture; and it is the file's only as long as the file is as it was
     {
         const QString raw = path + "/RAW/made_0001.dng";
-        CHECK(hasKeptCleaning(raw, path));          // (the Clean JPG made above kept its cleaning)
+        CHECK(hasKeptCleaning(raw, path));          // (the cleaning above was kept)
         QFile::remove(keptCleaningPath(raw, path));
         CHECK(!hasKeptCleaning(raw, path));
         CHECK(keptLight(raw, path).isNull());
@@ -914,9 +1005,9 @@ static void test_clean()
     CHECK(loadMetadata(path).contains("culled_files"));        // (the rest of the metadata is as it was)
     setCleanSideBySide(true);
     const QImage bright = QImage(made);
-    CHECK_EQ(p.cleanJpg(path + "/RAW/made_0001.dng", &error), made);
+    CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error), made);       // (not cleaned now: as it is, with its Look)
     setCleanSideBySide(false);
-    const QImage side(path + "/Exports/made_0001_clean_sidebyside.jpg");
+    const QImage side(path + "/Exports/made_0001_sidebyside.jpg");
     CHECK(side.width() > 2 * w && side.width() < 2 * w + 40);
     CHECK_EQ(side.height(), h);
     CHECK(qGreen(QImage(made).pixel(w / 2, h / 2)) < qGreen(bright.pixel(w / 2, h / 2)));       // made a stop darker, as its Look says
@@ -925,9 +1016,52 @@ static void test_clean()
 
     // what is not a RAW file is said to be none
     put(path + "/RAW/not_0002.arw", jpeg(40, 30));
-    CHECK(p.cleanJpg(path + "/RAW/not_0002.arw", &error).isEmpty());
+    error.clear();
+    CHECK(p.quickJpg(path + "/RAW/not_0002.arw", &error).isEmpty());
     CHECK(!error.isEmpty());
-    CHECK(!QFile::exists(path + "/Exports/not_0002_clean.jpg"));
+    CHECK(!QFile::exists(path + "/Exports/not_0002.jpg"));
+
+    // cleaning behind the window's back: the project's RAW files at the settings' ISO or above, one after another, and kept
+    {
+        const QString raw = path + "/RAW/made_0001.dng";
+        QFile::remove(keptCleaningPath(raw, path));
+        CHECK(!hasKeptCleaning(raw, path));
+        CHECK(!backgroundClean());                      // (not unless it is asked for)
+        CHECK_EQ(backgroundCleanIso(), 1600);
+        QStringList said, cleaned;
+        BackgroundCleaner cleaner;
+        QObject::connect(&cleaner, &BackgroundCleaner::said, [&](const QString &text) { said << text; });
+        QObject::connect(&cleaner, &BackgroundCleaner::cleaned, [&](const QString &file) { cleaned << file; });
+        cleaner.setProject(path);
+        wait(300);
+        CHECK(!cleaner.busy() && cleaned.isEmpty());
+        setBackgroundClean(true);
+        setBackgroundCleanIso(int(rawIso(raw)) + 100);  // above what the file was taken at: it is left alone
+        cleaner.settingsChanged();
+        CHECK(waitFor([&] { return !cleaner.busy(); }, 20000));
+        CHECK(cleaned.isEmpty() && !hasKeptCleaning(raw, path));
+        setBackgroundCleanIso(0);                       // (the file does not say what it was taken at: it is one of "every file")
+        {
+            const Foreground waitedFor;                 // while a cleaning is waited for, it holds off
+            cleaner.settingsChanged();
+            wait(1500);
+            CHECK(cleaner.busy() && cleaned.isEmpty() && !hasKeptCleaning(raw, path));
+        }
+        CHECK(waitFor([&] { return !cleaner.busy() && !cleaned.isEmpty(); }, 120000));
+        wait(100);
+        CHECK_EQ(cleaned, QStringList{raw});
+        CHECK(hasKeptCleaning(raw, path));
+        CHECK(!said.filter("Cleaning in the background: made_0001.dng (1 of 2)").isEmpty());    // (the other is not one it can clean)
+        CHECK(said.last().startsWith("Cleaned in the background: 1 photo"));
+        cleaned.clear();
+        cleaner.settingsChanged();                      // again: there is nothing left to do
+        CHECK(waitFor([&] { return !cleaner.busy(); }, 20000));
+        wait(100);
+        CHECK(cleaned.isEmpty());
+        setBackgroundClean(false);
+        setBackgroundCleanIso(1600);
+        QFile::remove(keptCleaningPath(raw, path));
+    }
     // given up half way
     std::atomic_bool stop(true);
     CHECK(cleanPicture(path + "/RAW/made_0001.dng", CleanOptions(), {}, &stop).picture.isNull());
@@ -1048,24 +1182,6 @@ static void test_light()
     CHECK(std::fabs(baseGain(flat, Brightness::Camera) - 4.0) < 0.01);     // no JPEG to match: filled
 }
 
-// ---- the window ---------------------------------------------------------------------
-static void wait(int ms)
-{
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < ms)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-}
-
-static bool waitFor(const std::function<bool()> &done, int ms = 15000)
-{
-    QElapsedTimer t;
-    t.start();
-    while (!done() && t.elapsed() < ms)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-    return done();
-}
-
 static void key(QWidget *w, int k)
 {
     QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier), release(QEvent::KeyRelease, k, Qt::NoModifier);
@@ -1083,6 +1199,7 @@ static void shot(QWidget *w, const char *name)
     }
 }
 
+// ---- the window ---------------------------------------------------------------------
 static QByteArray photo(int w, int h, const QColor &sky, const QColor &ground)
 {
     QImage image(w, h, QImage::Format_RGB888);
@@ -1199,6 +1316,7 @@ static void test_window()
     CHECK_EQ(p.originalOf(beach + "/Exports/beach_0003.jpg"), beach + "/JPEG/beach_0003.jpg");
     CHECK_EQ(p.originalOf(beach + "/Exports/beach_0001_clean.jpg"), beach + "/RAW/beach_0001.arw");         // (the RAW, of several of the name)
     CHECK_EQ(p.originalOf(beach + "/Exports/beach_0001_clean_sidebyside.jpg"), beach + "/RAW/beach_0001.arw");
+    CHECK_EQ(p.originalOf(beach + "/Exports/beach_0001_sidebyside.jpg"), beach + "/RAW/beach_0001.arw");
     CHECK(p.originalOf(beach + "/Exports/elsewhere_0009.jpg").isEmpty());
     // ...gone to from the export's menu: the lightbox, on the original, among all the photos
     emit grid->menuAsked(0, QPoint(10, 10));
@@ -1284,6 +1402,65 @@ static void test_window()
     w.showView("settings");
     wait(500);
     shot(&w, "8-settings");
+
+    // what a box of choices lets down: a list of its own, solid, in a frame
+    if (auto *brightness = w.findChild<QComboBox *>("cleanBrightness")) {
+        CHECK(qobject_cast<QListView *>(brightness->view()) != nullptr);
+        CHECK(!brightness->view()->window()->testAttribute(Qt::WA_TranslucentBackground));
+        brightness->showPopup();
+        wait(300);
+        const QImage let = brightness->view()->window()->grab().toImage();
+        if (!qEnvironmentVariable("BB_SHOTS").isEmpty())
+            let.save(qEnvironmentVariable("BB_SHOTS") + "/8-dropdown.png");
+        CHECK(let.width() >= brightness->width() - 4 && let.height() > 60);
+        // every corner of it is painted: the frame's colour, not what was behind it
+        CHECK_EQ(QColor(let.pixel(1, 1)).name(), QColor(scheme().accent).name());
+        CHECK_EQ(QColor(let.pixel(let.width() - 2, let.height() - 2)).name(), QColor(scheme().accent).name());
+        CHECK_EQ(QColor(let.pixel(let.width() / 2, let.height() - 8)).name(), QString("#000000"));
+        brightness->hidePopup();
+        wait(100);
+    }
+    // Settings > Colours: another scheme of colours, at once, and kept; what a colour says (kept, culled) stays
+    {
+        const QString own = w.styleSheet();
+        CHECK(own == theme() && own.contains("#00FFFF"));
+        CHECK_EQ(schemes().size(), 6);
+        auto *colours = w.findChild<QComboBox *>("colours");
+        CHECK(colours != nullptr);
+        if (colours) {
+            CHECK_EQ(colours->count(), 6);
+            CHECK_EQ(colours->currentText(), QString("LMS"));
+            for (int i = 0; i < colours->count(); ++i) {
+                const Scheme &each = schemes()[i];
+                colours->setCurrentIndex(i);
+                emit colours->activated(i);
+                CHECK_EQ(scheme().name, each.name);
+                CHECK_EQ(QSettings().value("colours").toString(), each.name);
+                const QString sheet = w.styleSheet();
+                CHECK(!sheet.contains("@"));
+                CHECK(sheet.contains(each.accent) && sheet.contains(each.ground) && sheet.contains(each.card) && sheet.contains(each.hot));
+                CHECK(sheet.contains("#ff4444") && sheet.contains("#00a000") && sheet.contains("QLabel[role=\"good\"] { color: #00FF00;"));
+                for (const QString &colour : {schemes().first().ground, schemes().first().panel, schemes().first().card, schemes().first().bar,
+                                              schemes().first().accent, schemes().first().hot, schemes().first().mark}) {
+                    const QStringList has = {each.ground, each.panel, each.card, each.bar, each.accent, each.hot, each.mark, each.button, each.well, each.ink};
+                    if (!has.contains(colour, Qt::CaseInsensitive))
+                        CHECK(!sheet.contains(colour, Qt::CaseInsensitive));
+                }
+                wait(150);
+                shot(&w, qPrintable("colours-" + QString(each.name).replace(' ', '-') + "-settings"));
+                w.showView("detail");
+                wait(250);
+                shot(&w, qPrintable("colours-" + QString(each.name).replace(' ', '-') + "-grid"));
+                w.showView("settings");
+            }
+            colours->setCurrentIndex(0);
+            emit colours->activated(0);
+            CHECK_EQ(w.styleSheet(), own);
+        }
+        QSettings().remove("colours");
+        setScheme("no such scheme");
+        CHECK_EQ(scheme().name, QString("LMS"));
+    }
     import->reset();
 }
 
@@ -1327,20 +1504,48 @@ static void test_adjust()
     key(&box, Qt::Key_A);
     CHECK(panel->isVisible());
     auto *note = box.findChild<QLabel *>("cleanNote");
-    CHECK(note && note->text().startsWith("Cleaning"));
-    exposure->setValue(50);     // a stop up, while it is still being cleaned: on the file as it is
-    key(&box, Qt::Key_C);       // ...and a Clean JPG asked for before it is done: made when it is
-    CHECK(!QFile::exists(path + "/Exports/made_0001_clean.jpg"));
-    CHECK(waitFor([&] { return note->text().startsWith("Cleaned"); }, 60000));
-    CHECK(waitFor([&] { return QFile::exists(path + "/Exports/made_0001_clean.jpg"); }, 20000));
+    auto *cleanButton = box.findChild<QPushButton *>("clean");
+    auto *beforeButton = box.findChild<QPushButton *>("before");
+    CHECK(note && cleanButton && beforeButton);
+    // the sliders are out, and nothing is cleaned: that takes a while, and is for the asking
+    CHECK(note->text().startsWith("Not cleaned"));
+    CHECK_EQ(cleanButton->text(), QString("Clean (C)"));
+    wait(1500);
+    CHECK(note->text().startsWith("Not cleaned") && !hasKeptCleaning(file, path));
+    exposure->setValue(50);     // a stop up, on the file as it is
+    const QString exported = path + "/Exports/made_0001.jpg";
+    key(&box, Qt::Key_J);       // a Quick JPG of it, not cleaned, with its Look
+    CHECK(waitFor([&] { return QFile::exists(exported); }, 30000));
     CHECK_EQ(Project(path).look(file).exposure, 1.0);
+    wait(300);
+    const QImage notCleaned(exported);
+    QFile::remove(exported);
+    // B: the photo as it was, and back
+    key(&box, Qt::Key_B);
+    CHECK(beforeButton->isChecked());
+    wait(1200);
+    shot(&window, "9-before");
+    key(&box, Qt::Key_B);
+    CHECK(!beforeButton->isChecked());
+    // C cleans it; a Quick JPG asked for before that is done is made when it is
+    key(&box, Qt::Key_C);
+    CHECK(note->text().startsWith("Cleaning"));
+    CHECK(!cleanButton->isEnabled());
+    key(&box, Qt::Key_J);
+    wait(300);
+    CHECK(!QFile::exists(exported));
+    CHECK(waitFor([&] { return note->text().startsWith("Cleaned"); }, 60000));
+    CHECK(waitFor([&] { return QFile::exists(exported); }, 20000));
+    CHECK_EQ(cleanButton->text(), QString("Clean Again"));
+    CHECK(cleanButton->isEnabled());
     wait(400);
+    CHECK(QImage(exported).size() == notCleaned.size() && QImage(exported) != notCleaned);
     shot(&window, "9-adjusted");
     // once cleaned, another is only developed and written
-    QFile::remove(path + "/Exports/made_0001_clean.jpg");
+    QFile::remove(exported);
     exposure->setValue(0);
-    key(&box, Qt::Key_C);
-    CHECK(waitFor([&] { return QFile::exists(path + "/Exports/made_0001_clean.jpg"); }, 20000));
+    key(&box, Qt::Key_J);
+    CHECK(waitFor([&] { return QFile::exists(exported); }, 20000));
     wait(300);
     key(&box, Qt::Key_A);
     CHECK(!panel->isVisible());
@@ -1350,7 +1555,7 @@ static void test_adjust()
     note->setText("-");
     box.open(&project, project.files, qMax(0, index));
     CHECK(waitFor([&] { return note->text().startsWith("Cleaned"); }, 30000));
-    CHECK(box.findChild<QPushButton *>("cleanAgain") != nullptr);
+    CHECK_EQ(cleanButton->text(), QString("Clean Again"));
 
     // what a right click brings up: the path copied, the picture and the file copied
     QMenu *menu = photoMenu(&window, file, true, &loader, &toaster);
@@ -1373,6 +1578,7 @@ int main(int argc, char **argv)
     qputenv("XDG_CACHE_HOME", (home.path() + "/cache").toUtf8());
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
+    setvbuf(stdout, nullptr, _IONBF, 0);        // (what was said is still said if a test brings the program down)
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName("bridgeburner");
     QCoreApplication::setApplicationName("bridgeburner-tests");

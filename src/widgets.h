@@ -18,17 +18,44 @@ class QLabel;
 class QMenu;
 class QPushButton;
 
+class QComboBox;
+
 namespace bb {
 
 namespace colour {
 extern const char *const teal, *const cyan, *const magenta, *const yellow, *const lime, *const silver, *const gray, *const black, *const white;
 extern const char *const bg, *const bgSecondary, *const card, *const danger;
 }
-QString theme();        // the style sheet the window wears
+// The colours of the window. The first scheme is Bridge Burner's own, which
+// the LMS programs share; the others are for whoever would rather look at
+// something else (Settings > Colours). What says something by its colour
+// (kept is green, culled is red) is the same in all of them.
+struct Scheme {
+    QString name;       // in the settings
+    QString ground;     // the window
+    QString panel;      // bars and boxes on it
+    QString card;       // a project, a picture's cell
+    QString bar;        // the top of the window, frames (white is written on it)
+    QString accent;     // what is written and drawn on the ground
+    QString hot;        // what is under the mouse, or picked (white is written on it)
+    QString mark;       // headings, what stands out
+    QString button;     // buttons, and the quiet text (black is written on it)
+    QString well;       // where something is typed
+    QString ink;        // ...and what is typed there
+};
+const QVector<Scheme> &schemes();
+const Scheme &scheme();                     // the one in force
+void setScheme(const QString &name);        // (one that is not known: the first)
+
+QString theme();        // the style sheet the window wears, in the scheme in force
 // The pictures compiled into the program (:/shakebot.gif, the icon). They are in
 // a library, which a program has to ask for by name: before the first window.
 void initResources();
 QPushButton *button(const QString &text, const char *kind = nullptr);       // kind: "primary", "danger", "success", "nav", "tab", "link"
+// A box to choose one of several from. What it lets down is a list under it,
+// drawn whole by the style sheet: solid, in a frame, so that what is behind it
+// neither shows through nor is taken for part of it.
+QComboBox *dropdown();
 
 // Lays its widgets out left to right, and on to the next row when one is full.
 class FlowLayout : public QLayout
@@ -81,6 +108,8 @@ public:
     void prepare(const QString &file, const QString &projectPath);
     void sample(const QString &file);                               // a small picture of a file that is in no project: sampleReady
     void preview(const QString &file, const QString &projectPath, int bound, int serial);   // what the lightbox shows: previewReady
+    // ...made and kept in the project, for when it is turned to: nothing is said. Behind everything else that is asked for.
+    void prepareView(const QString &file, const QString &projectPath, int bound);
     // work, off the window's thread; then, back on it, when the work is done (if `owner` is still there).
     void run(QObject *owner, std::function<void()> work, std::function<void()> then);
 

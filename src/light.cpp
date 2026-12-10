@@ -69,6 +69,26 @@ void setCleanSideBySide(bool on)
     QSettings().setValue("clean_side_by_side", on);
 }
 
+bool backgroundClean()
+{
+    return QSettings().value("background_clean", false).toBool();
+}
+
+void setBackgroundClean(bool on)
+{
+    QSettings().setValue("background_clean", on);
+}
+
+int backgroundCleanIso()
+{
+    return qBound(0, QSettings().value("background_clean_iso", 1600).toInt(), 409600);     // (0: every file, those that do not say too)
+}
+
+void setBackgroundCleanIso(int iso)
+{
+    QSettings().setValue("background_clean_iso", iso);
+}
+
 Grid shrunk(const Grid &x, int by)
 {
     if (by <= 1)
