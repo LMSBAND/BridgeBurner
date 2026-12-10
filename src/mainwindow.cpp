@@ -705,7 +705,7 @@ void SettingsPage::reload()
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
     initResources();
-    setWindowTitle(tr("Bridge Burner - Kill Adobe Bridge!"));
+    setWindowTitle(tr("Bridge Burner"));
     resize(1280, 860);
     setStyleSheet(theme());
     auto *central = new QWidget;
