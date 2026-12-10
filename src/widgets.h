@@ -15,6 +15,7 @@
 #include <functional>
 
 class QLabel;
+class QMenu;
 class QPushButton;
 
 namespace bb {
@@ -91,5 +92,11 @@ signals:
 private:
     QThreadPool m_pool, m_urgent;
 };
+
+// What a right click on a photo brings up: Copy (the picture, and the file itself: what it
+// is pasted into takes the one it wants), Copy Path, Open Containing Folder. To be shown
+// with popup(); it goes when it is done with.
+// shown: the picture to copy, if it is not simply the file's own (null: read from the file).
+QMenu *photoMenu(QWidget *parent, const QString &filepath, bool isPicture, Loader *loader, Toaster *toaster, const QImage &shown = QImage());
 
 }  // namespace bb

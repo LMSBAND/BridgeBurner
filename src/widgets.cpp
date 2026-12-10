@@ -1,7 +1,17 @@
 #include "widgets.h"
 
+#include "apps.h"
+
 #include "images.h"
 
+#include <memory>
+#include <QUrl>
+#include <QMimeData>
+#include <QMenu>
+#include <QGuiApplication>
+#include <QFileInfo>
+#include <QDir>
+#include <QClipboard>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QLabel>
@@ -277,6 +287,49 @@ void Loader::run(QObject *owner, std::function<void()> work, std::function<void(
                 then();
         }, Qt::QueuedConnection);
     }));
+}
+
+// ---- a photo's menu -------------------------------------------------------------------------
+
+QMenu *photoMenu(QWidget *parent, const QString &filepath, bool isPicture, Loader *loader, Toaster *toaster, const QImage &shown)
+{
+    auto *menu = new QMenu(parent);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const QString name = QFileInfo(filepath).fileName();
+    QAction *copy = menu->addAction(QObject::tr("Copy"));
+    copy->setObjectName("copy");
+    QObject::connect(copy, &QAction::triggered, loader, [=] {
+        // The file, for a folder to be pasted into; and the picture, for anything that takes pictures.
+        auto image = std::make_shared<QImage>(shown);
+        loader->run(loader, [=] {
+            if (isPicture && image->isNull())
+                *image = loadImage(filepath);
+        }, [=] {
+            auto *data = new QMimeData;
+            data->setUrls({QUrl::fromLocalFile(filepath)});
+            if (!image->isNull())
+                data->setImageData(*image);
+            QGuiApplication::clipboard()->setMimeData(data);
+            toaster->show(QObject::tr("Copied %1").arg(name), "success");
+        });
+    });
+    QAction *path = menu->addAction(QObject::tr("Copy Path"));
+    path->setObjectName("copyPath");
+    QObject::connect(path, &QAction::triggered, loader, [=] {
+        QGuiApplication::clipboard()->setText(QDir::toNativeSeparators(filepath));
+        toaster->show(QObject::tr("Copied the path of %1").arg(name), "success");
+    });
+    menu->addSeparator();
+    QAction *folder = menu->addAction(QObject::tr("Open Containing Folder"));
+    folder->setObjectName("openFolder");
+    QObject::connect(folder, &QAction::triggered, loader, [=] {
+        auto ok = std::make_shared<bool>(false);
+        loader->run(loader, [=] { *ok = showInFolder(filepath); }, [=] {
+            if (!*ok)
+                toaster->show(QObject::tr("The folder could not be opened"), "error");
+        });
+    });
+    return menu;
 }
 
 }  // namespace bb

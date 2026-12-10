@@ -28,6 +28,10 @@ struct Ran {
 };
 Ran runProgram(const QStringList &command, int timeoutMs);
 bool startDetached(const QStringList &command);     // left running on its own
+// The folder a file is in, opened in the system's file manager with the file picked out
+// in it (or, where that cannot be asked for, just the folder). May take a moment: not for
+// the window's own thread.
+bool showInFolder(const QString &filepath);
 
 QVector<int> parseVersion(const QString &text);     // "darktable 5.2.1" -> {5, 2, 1}; {} if it has none
 

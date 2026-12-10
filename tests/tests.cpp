@@ -1,14 +1,19 @@
 // Bridge Burner's tests: one program, no framework. packaging/local.sh test [name]
 #include "apps.h"
+#include "clean.h"
 #include "config.h"
 #include "convert.h"
 #include "images.h"
 #include "importer.h"
 #include "importpage.h"
+#include "light.h"
 #include "lightbox.h"
 #include "mainwindow.h"
 #include "project.h"
+#include "raw.h"
+#include "sharpen.h"
 #include "updater.h"
+#include "widgets.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -19,13 +24,20 @@
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMimeData>
+#include <QMenu>
+#include <QClipboard>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSlider>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QtEndian>
 
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -615,6 +627,427 @@ static void test_updater()
     qunsetenv("BRIDGEBURNER_UPDATE_URL");
 }
 
+// ---- the sensor's own numbers -----------------------------------------------------------
+// A DNG, as plain as one can be: a Bayer mosaic of 16-bit readings, not compressed.
+static QByteArray dng(int w, int h, const QVector<quint16> &readings)
+{
+    struct Entry { int tag, type; qint64 count; QByteArray value; };     // value: as it goes in the file
+    const auto shorts = [](std::initializer_list<int> v) { QByteArray b; for (int x : v) le16(b, x); return b; };
+    const auto longs = [](std::initializer_list<qint64> v) { QByteArray b; for (qint64 x : v) le32(b, x); return b; };
+    const auto text = [](const char *s) { return QByteArray(s) + '\0'; };
+    QByteArray matrix, neutral;
+    for (int v : {6389, -1703, -378, -4562, 12265, 2587, -670, 1489, 6550}) { le32(matrix, quint32(v)); le32(matrix, 10000); }
+    for (int v : {4122, 10000, 6290}) { le32(neutral, v); le32(neutral, 10000); }
+    QVector<Entry> entries = {
+        {254, 4, 1, longs({0})}, {256, 4, 1, longs({w})}, {257, 4, 1, longs({h})}, {258, 3, 1, shorts({16})},
+        {259, 3, 1, shorts({1})}, {262, 3, 1, shorts({32803})}, {271, 2, 5, text("Test")}, {272, 2, 6, text("Bayer")},
+        {273, 4, 1, QByteArray()}, {277, 3, 1, shorts({1})}, {278, 4, 1, longs({h})}, {279, 4, 1, longs({qint64(w) * h * 2})},
+        {284, 3, 1, shorts({1})}, {33421, 3, 2, shorts({2, 2})}, {33422, 1, 4, QByteArray("\0\1\1\2", 4)},
+        {50706, 1, 4, QByteArray("\1\4\0\0", 4)}, {50708, 2, 11, text("Test Bayer")}, {50714, 3, 1, shorts({512})},
+        {50717, 3, 1, shorts({16383})}, {50721, 10, 9, matrix}, {50728, 5, 3, neutral}, {50778, 3, 1, shorts({21})},
+    };
+    // After the directory: what does not fit in an entry's four bytes, then the readings.
+    qint64 next = 8 + 2 + 12 * entries.size() + 4;
+    QByteArray after;
+    QByteArray t("II*\0", 4);
+    le32(t, 8);
+    le16(t, entries.size());
+    for (Entry &e : entries) {
+        if (e.tag == 273)
+            continue;
+        if (e.value.size() > 4) {
+            const qint64 at = next + after.size();
+            after.append(e.value);
+            if (after.size() % 2)
+                after.append('\0');
+            e.value = longs({at});
+        }
+    }
+    const qint64 strip = next + after.size();
+    for (const Entry &e : entries) {
+        le16(t, e.tag); le16(t, e.type); le32(t, e.count);
+        t.append((e.tag == 273 ? longs({strip}) : e.value).leftJustified(4, '\0'));
+    }
+    le32(t, 0);
+    t.append(after);
+    for (quint16 r : readings)
+        le16(t, r);
+    return t;
+}
+
+static void test_raw()
+{
+    QTemporaryDir dir;
+    const int w = 64, h = 48;
+    QVector<quint16> readings(w * h);
+    for (int i = 0; i < readings.size(); ++i)
+        readings[i] = quint16(600 + (i % w) * 7 + (i / w) * 13);
+    // a name the system's own letters may not have
+    const QString path = dir.path() + QString::fromUtf8("/caf\xC3\xA9 \xE6\x97\xA5.dng");
+    put(path, dng(w, h, readings));
+    QString why;
+    const RawFrame f = readRaw(path, &why);
+    CHECK(!f.isNull());
+    CHECK(why.isEmpty());
+    CHECK_EQ(f.width, w);
+    CHECK_EQ(f.height, h);
+    CHECK(f.mosaic == readings);
+    CHECK_EQ(f.at(5, 9), quint16(600 + 9 * 7 + 5 * 13));
+    CHECK_EQ(f.colour[0][0], 0);
+    CHECK_EQ(f.colour[0][1], 1);
+    CHECK_EQ(f.colour[1][0], 1);
+    CHECK_EQ(f.colour[1][1], 2);
+    CHECK_EQ(f.black[0][0], 512.0f);
+    CHECK_EQ(f.black[1][1], 512.0f);
+    CHECK_EQ(f.white, 16383.0f);
+    CHECK(qAbs(f.whiteBalance[0] - 1 / 0.4122f) < 0.01f);
+    CHECK_EQ(f.whiteBalance[1], 1.0f);
+    CHECK(qAbs(f.camXyz[1][1] - 1.2265f) < 0.001f);
+    CHECK_EQ(f.model, QString("Bayer"));
+
+    // not a RAW file at all, and no file
+    put(dir.path() + "/not.arw", jpeg(40, 30));
+    CHECK(readRaw(dir.path() + "/not.arw", &why).isNull());
+    CHECK(!why.isEmpty());
+    CHECK(readRaw(dir.path() + "/nothing.arw", &why).isNull());
+    // one of the user's own, if this machine is given one: BB_TEST_RAW=/path/to/a.arw
+    const QString own = qEnvironmentVariable("BB_TEST_RAW");
+    if (!own.isEmpty()) {
+        const RawFrame real = readRaw(own, &why);
+        CHECK(!real.isNull());
+        std::printf("   %s: %s %s, %dx%d, ISO %.0f, black %.0f, white %.0f, turn %d\n", qPrintable(QFileInfo(own).fileName()),
+                    qPrintable(real.make), qPrintable(real.model), real.width, real.height, double(real.iso),
+                    double(real.black[0][0]), double(real.white), real.turn);
+    }
+}
+
+// ---- noise taken off, blur undone ---------------------------------------------------------
+// Something to photograph: a slope of light with blocks of other brightness on it, 0 to 1.
+static Grid madeScene(int w, int h)
+{
+    Grid g(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x)
+            g.at(y, x) = 0.1f + 0.5f * float(x) / float(w) + 0.15f * float(y) / float(h);
+    }
+    QRandomGenerator rng(11);
+    for (int i = 0; i < 40; ++i) {
+        const int bw = rng.bounded(30, 140), bh = rng.bounded(30, 140), x0 = rng.bounded(0, w - bw), y0 = rng.bounded(0, h - bh);
+        const float value = 0.05f + 0.9f * float(rng.generateDouble());
+        for (int y = y0; y < y0 + bh; ++y) {
+            for (int x = x0; x < x0 + bw; ++x)
+                g.at(y, x) = value;
+        }
+    }
+    return g;
+}
+
+static double rmsBetween(const Grid &a, const Grid &b)
+{
+    double sum = 0;
+    for (size_t i = 0; i < a.v.size(); ++i)
+        sum += double(a.v[i] - b.v[i]) * double(a.v[i] - b.v[i]);
+    return std::sqrt(sum / double(a.v.size()));
+}
+
+static void test_clean()
+{
+    // the filters: a flat picture stays flat, a point spreads evenly and none of it is lost
+    const Grid flat(40, 30, 5.0f);
+    CHECK(rmsBetween(gaussian(flat, 1.5), flat) < 1e-5);
+    CHECK(rmsBetween(boxMean(flat, 3), flat) < 1e-5);
+    Grid point(41, 41);
+    point.at(20, 20) = 1;
+    const Grid spread = gaussian(point, 2.0);
+    double all = 0;
+    for (float v : spread.v)
+        all += v;
+    CHECK(std::fabs(all - 1.0) < 1e-4);
+    CHECK(std::fabs(spread.at(20, 23) - spread.at(23, 20)) < 1e-7f);
+    CHECK(std::fabs(spread.at(20, 23) - spread.at(17, 20)) < 1e-7f);
+    CHECK(spread.at(20, 20) > spread.at(20, 21));
+
+    // a sensor's frame of the made scene: red sees half the light green does, blue 0.7 of it
+    const int w = 1024, h = 768;
+    RawFrame frame;
+    frame.width = w;
+    frame.height = h;
+    frame.colour[0][0] = 0; frame.colour[0][1] = 1; frame.colour[1][0] = 1; frame.colour[1][1] = 2;
+    for (auto &row : frame.black) { row[0] = 512; row[1] = 512; }
+    frame.white = 16383;
+    const Grid scene = madeScene(w, h);
+    Grid light(w, h);
+    const float share[3] = {0.5f, 1.0f, 0.7f};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x)
+            light.at(y, x) = 4000 * scene.at(y, x) * share[frame.colour[y & 1][x & 1]];
+    }
+    const NoiseModel putOn{4.0, 60.0};
+    const Grid noisy = renoised(light, putOn, 7);
+    // the noise, measured back from the noisy frame alone
+    const NoiseModel got = measureNoise(planesOf(noisy, frame), 16383 - 512);
+    CHECK(!got.isNull());
+    CHECK(std::fabs(got.a - putOn.a) < 0.6);
+    CHECK(got.b >= 0 && got.b < 250);
+    // cleaned: most of the noise gone, the picture still there
+    const Grid cleaned = cleanedMosaic(noisy, frame, got);
+    const double before = rmsBetween(noisy, light), after = rmsBetween(cleaned, light);
+    CHECK(before > 50);
+    CHECK(after < 0.35 * before);
+    // a reading far under black (a dead photosite) does not run away
+    Grid dead = noisy;
+    dead.at(101, 100) = -4000;
+    float worst = 0;
+    for (float v : cleanedMosaic(dead, frame, got).v)
+        worst = std::max(worst, std::fabs(v));
+    CHECK(worst < 20000);
+    // too small a frame to tell from: said, not guessed
+    RawFrame small = frame;
+    small.width = small.height = 64;
+    CHECK(measureNoise(planesOf(Grid(64, 64, 100.0f), small), 16383 - 512).isNull());
+
+    // the blur, read off the edges of a picture blurred by a known amount
+    const Grid sharpScene = madeScene(700, 560), blurred = gaussian(sharpScene, 1.0);
+    const Grid quiet(700, 560, 0.0005f);
+    int edges = 0;
+    const double blur = blurOf(blurred, quiet, &edges);
+    CHECK(edges > 50);
+    CHECK(std::fabs(blur - 1.0) < 0.12);
+    CHECK_EQ(blurOf(flat, Grid(40, 30, 0.0005f)), 0.0);        // no edges: no answer
+    // undone where nothing is wrong: the edges are drawn narrower, and nearer the scene
+    QRandomGenerator rng(5);
+    Grid faint(700, 560), loud(700, 560);
+    for (size_t i = 0; i < faint.v.size(); ++i) {
+        const float draw = float(rng.generateDouble() - 0.5);
+        faint.v[i] = 1e-5f * draw;
+        loud.v[i] = 2.0f * draw;
+    }
+    const Grid undone = sharpened(blurred, blur, {&faint});
+    CHECK(blurOf(undone, quiet) < blur - 0.2);
+    CHECK(rmsBetween(undone, sharpScene) < 0.8 * rmsBetween(blurred, sharpScene));
+    // ...and left alone where what is wrong is as large as the picture
+    CHECK(rmsBetween(sharpened(blurred, blur, {&loud}), blurred) < 0.1 * rmsBetween(undone, blurred));
+
+    // a RAW file, start to finish: the noisy frame as a DNG in a project
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/library/Made";
+    Project::create(path);
+    QVector<quint16> readings(w * h);
+    for (int i = 0; i < w * h; ++i)
+        readings[i] = quint16(qBound(0.0f, std::round(noisy.v[size_t(i)] + 512), 16383.0f));
+    put(path + "/RAW/made_0001.dng", dng(w, h, readings));
+    int last = 0;
+    const Cleaned whole = cleanPicture(path + "/RAW/made_0001.dng", CleanOptions(), [&](int percent) { last = percent; });
+    CHECK(whole.error.isEmpty());
+    CHECK_EQ(whole.picture.size(), QSize(w, h));
+    CHECK_EQ(last, 100);
+    CHECK(std::fabs(whole.noise.a - putOn.a) < 0.6);
+    CHECK(whole.blur > 0);
+    const Project p(path);
+    QString error;
+    const QString made = p.cleanJpg(path + "/RAW/made_0001.dng", &error);
+    CHECK_EQ(made, path + "/Exports/made_0001_clean.jpg");
+    CHECK(error.isEmpty());
+    CHECK_EQ(QImage(made).size(), QSize(w, h));
+    // Our own developing against LibRaw's of the same file, both brightened to fill the range: the same picture, near enough
+    {
+        RawFile file(path + "/RAW/made_0001.dng");
+        Grid lin[3];
+        CHECK(file.linear(nullptr, lin));
+        toSrgb(lin, file.frame());
+        const QImage ours = developed(lin, file.frame(), baseGain(lin, Brightness::Fill), Look()), theirs = file.picture();
+        CHECK_EQ(ours.size(), theirs.size());
+        double off = 0;
+        for (int y = 0; y < h; y += 7) {
+            for (int x = 0; x < w; x += 7)
+                off += qAbs(qGreen(ours.pixel(x, y)) - qGreen(theirs.pixel(x, y)));
+        }
+        off /= double((h / 7 + 1) * (w / 7 + 1));
+        CHECK(off < 6);
+        Grid half[3];
+        CHECK(file.linear(nullptr, half, true));
+        CHECK_EQ(half[0].w, w / 2);
+    }
+    // the cleaning apart from the developing: light that is held makes the same picture, and at once
+    {
+        const CleanedLight held = cleanLight(path + "/RAW/made_0001.dng");
+        CHECK(!held.isNull());
+        CHECK_EQ(held.srgb[0].w, w);
+        CHECK(held.frame.mosaic.isEmpty());
+        CHECK(developed(held.srgb, held.frame, held.gain, Look()) == whole.picture);
+        QFile::remove(made);
+        CHECK_EQ(p.cleanJpg(path + "/RAW/made_0001.dng", &error, {}, &held), made);
+        CHECK_EQ(QImage(made).size(), QSize(w, h));
+        CHECK_EQ(originalPicture(path + "/RAW/made_0001.dng", held.gain).size(), QSize(w, h));
+    }
+    // a cleaning kept in the project: read back, it is the same picture; and it is the file's only as long as the file is as it was
+    {
+        const QString raw = path + "/RAW/made_0001.dng";
+        CHECK(hasKeptCleaning(raw, path));          // (the Clean JPG made above kept its cleaning)
+        QFile::remove(keptCleaningPath(raw, path));
+        CHECK(!hasKeptCleaning(raw, path));
+        CHECK(keptLight(raw, path).isNull());
+        const CleanedLight fresh = cleanLight(raw, Brightness::Fill, {}, nullptr, path);
+        CHECK(QFile::exists(path + "/.cleaned/made_0001.dng.bbclean"));
+        CHECK(hasKeptCleaning(raw, path));
+        const CleanedLight back = keptLight(raw, path, Brightness::Fill);
+        CHECK(!back.isNull());
+        CHECK_EQ(back.blur, fresh.blur);
+        CHECK(developed(back.srgb, back.frame, back.gain, Look()) == developed(fresh.srgb, fresh.frame, fresh.gain, Look()));
+        setWritten(raw, QDateTime(QDate(2031, 1, 2), QTime(3, 4)));
+        CHECK(!hasKeptCleaning(raw, path));
+        CHECK(keptLight(raw, path).isNull());
+        QFile::remove(path + "/.cleaned/made_0001.dng.bbclean");
+    }
+    // the original beside it, when the settings ask; and a photo's own Look, kept in the project
+    CleanOptions both;
+    both.original = true;
+    both.brightness = Brightness::Fill;
+    const Cleaned pair = cleanPicture(path + "/RAW/made_0001.dng", both);
+    CHECK_EQ(pair.original.size(), QSize(w, h));
+    CHECK(pair.original != pair.picture);
+    CHECK(p.look(path + "/RAW/made_0001.dng").isPlain());
+    Look darker;
+    darker.exposure = -1;
+    CHECK(p.setLook(path + "/RAW/made_0001.dng", darker));
+    CHECK_EQ(Project(path).look(path + "/RAW/made_0001.dng").exposure, -1.0);
+    CHECK(loadMetadata(path).contains("culled_files"));        // (the rest of the metadata is as it was)
+    setCleanSideBySide(true);
+    const QImage bright = QImage(made);
+    CHECK_EQ(p.cleanJpg(path + "/RAW/made_0001.dng", &error), made);
+    setCleanSideBySide(false);
+    const QImage side(path + "/Exports/made_0001_clean_sidebyside.jpg");
+    CHECK(side.width() > 2 * w && side.width() < 2 * w + 40);
+    CHECK_EQ(side.height(), h);
+    CHECK(qGreen(QImage(made).pixel(w / 2, h / 2)) < qGreen(bright.pixel(w / 2, h / 2)));       // made a stop darker, as its Look says
+    CHECK(p.setLook(path + "/RAW/made_0001.dng", Look()));
+    CHECK(!loadMetadata(path).contains("looks"));
+
+    // what is not a RAW file is said to be none
+    put(path + "/RAW/not_0002.arw", jpeg(40, 30));
+    CHECK(p.cleanJpg(path + "/RAW/not_0002.arw", &error).isEmpty());
+    CHECK(!error.isEmpty());
+    CHECK(!QFile::exists(path + "/Exports/not_0002_clean.jpg"));
+    // given up half way
+    std::atomic_bool stop(true);
+    CHECK(cleanPicture(path + "/RAW/made_0001.dng", CleanOptions(), {}, &stop).picture.isNull());
+}
+
+// ---- light and colour -----------------------------------------------------------------------
+static void test_light()
+{
+    // a Look is kept as it was given, and one that asks for nothing takes no room
+    Look look;
+    look.exposure = 0.5;
+    look.shadows = 0.4;
+    look.vibrance = -0.3;
+    const Look back = Look::fromJson(look.toJson());
+    CHECK_EQ(back.exposure, 0.5);
+    CHECK_EQ(back.shadows, 0.4);
+    CHECK_EQ(back.vibrance, -0.3);
+    CHECK_EQ(back.contrast, 0.0);
+    CHECK(!look.isPlain());
+    CHECK(Look().isPlain());
+    CHECK(Look().toJson().isEmpty());
+    // the settings
+    setCleanBrightness(Brightness::Fill);
+    CHECK(cleanBrightness() == Brightness::Fill);
+    setCleanBrightness(Brightness::Camera);
+    CHECK(cleanBrightness() == Brightness::Camera);
+    CHECK(!cleanSideBySide());
+    setCleanSideBySide(true);
+    CHECK(cleanSideBySide());
+    setCleanSideBySide(false);
+
+    CHECK_EQ(shrunk(Grid(8, 6, 3.0f), 2).w, 4);
+    CHECK_EQ(shrunk(Grid(8, 6, 3.0f), 2).at(2, 3), 3.0f);
+
+    // A picture: dark on the left, bright on the right, a little warm all over; and two
+    // patches of colour in the bright half, one quiet and one loud.
+    const int w = 240, h = 160;
+    RawFrame frame;         // (says nothing of its colours: they are taken as the screen's)
+    Grid rgb[3] = {Grid(w, h), Grid(w, h), Grid(w, h)};
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const float level = x < w / 2 ? 0.02f : 0.4f;
+            rgb[0].at(y, x) = level * 1.1f;
+            rgb[1].at(y, x) = level;
+            rgb[2].at(y, x) = level * 0.9f;
+        }
+    }
+    for (int y = 20; y < 60; ++y) {
+        for (int x = 150; x < 180; ++x) { rgb[0].at(y, x) = 0.30f; rgb[1].at(y, x) = 0.27f; rgb[2].at(y, x) = 0.25f; }      // quiet
+        for (int x = 190; x < 220; ++x) { rgb[0].at(y, x) = 0.60f; rgb[1].at(y, x) = 0.10f; rgb[2].at(y, x) = 0.05f; }      // loud
+    }
+    const QPoint dark(40, 100), bright(200, 120), quiet(165, 40), loud(205, 40);
+    const auto green = [](const QImage &image, const QPoint &at) { return qGreen(image.pixel(at)); };
+    const auto colourOf = [](const QImage &image, const QPoint &at) {      // how far red is from blue there
+        return qRed(image.pixel(at)) - qBlue(image.pixel(at));
+    };
+    const QImage plain = developed(rgb, frame, 1.0, Look());
+    CHECK_EQ(plain.size(), QSize(w, h));
+    CHECK(green(plain, dark) < green(plain, bright));
+    // a stop of exposure is the same as twice the gain
+    Look stop;
+    stop.exposure = 1;
+    CHECK(qAbs(green(developed(rgb, frame, 1.0, stop), dark) - green(developed(rgb, frame, 2.0, Look()), dark)) <= 1);
+    // shadows up: the dark half comes up, the bright half hardly moves; highlights down, the other way about
+    Look lifted;
+    lifted.shadows = 1;
+    const QImage up = developed(rgb, frame, 1.0, lifted);
+    CHECK(green(up, dark) > green(plain, dark) + 15);
+    CHECK(qAbs(green(up, bright) - green(plain, bright)) < 12);
+    Look tamed;
+    tamed.highlights = -1;
+    const QImage down = developed(rgb, frame, 1.0, tamed);
+    CHECK(green(down, bright) < green(plain, bright) - 8);
+    CHECK(qAbs(green(down, dark) - green(plain, dark)) < 8);
+    // ...and no halo: well inside the flat dark half the lift is the same everywhere
+    CHECK(qAbs(green(up, QPoint(20, 100)) - green(up, QPoint(60, 100))) <= 1);
+    // contrast: the dark darker, the bright brighter
+    Look hard;
+    hard.contrast = 1;
+    const QImage more = developed(rgb, frame, 1.0, hard);
+    CHECK(green(more, dark) < green(plain, dark));
+    CHECK(green(more, bright) > green(plain, bright));
+    // saturation right down: grey
+    Look grey;
+    grey.saturation = -1;
+    CHECK_EQ(colourOf(developed(rgb, frame, 1.0, grey), loud), 0);
+    // vibrance: the quiet colour gains more of itself than the loud one does
+    Look vivid;
+    vivid.vibrance = 1;
+    const QImage v = developed(rgb, frame, 1.0, vivid);
+    CHECK(colourOf(v, quiet) > colourOf(plain, quiet));
+    CHECK(double(colourOf(v, quiet)) / colourOf(plain, quiet) > double(colourOf(v, loud)) / colourOf(plain, loud) + 0.2);
+    // warmth: more red against blue
+    Look warm;
+    warm.warmth = 1;
+    CHECK(colourOf(developed(rgb, frame, 1.0, warm), bright) > colourOf(plain, bright) + 20);
+    // turned upright
+    frame.turn = 90;
+    CHECK_EQ(developed(rgb, frame, 1.0, Look()).size(), QSize(h, w));
+    frame.turn = 0;
+
+    // the density tracker: nothing going on in the flat, a great deal at the edge
+    Grid keyed;
+    const Grid dense = density(rgb[1], 6, 1e-4, &keyed);
+    CHECK(dense.at(100, 30) < 0.01f);
+    CHECK(dense.at(100, w / 2) > 0.9f);
+    CHECK(std::fabs(keyed.at(100, 30) - 0.02f) < 1e-3f);
+    CHECK(std::fabs(keyed.at(100, w / 2 + 1) - 0.4f) < 0.05f);          // at the edge it is the picture, not a smear of both sides
+
+    // how bright it starts out
+    CHECK_EQ(baseGain(rgb, Brightness::Sensor), 1.0);
+    Grid dim[3] = {Grid(64, 64, 0.2f), Grid(64, 64, 0.25f), Grid(64, 64, 0.1f)};
+    CHECK(std::fabs(baseGain(dim, Brightness::Fill) - 4.0) < 0.01);        // the brightest colour is brought to white
+    QImage cameras(64, 64, QImage::Format_RGB888);
+    cameras.fill(QColor(188, 188, 188));           // 0.5 of full, as light
+    Grid flat[3] = {Grid(64, 64, 0.25f), Grid(64, 64, 0.25f), Grid(64, 64, 0.25f)};
+    CHECK(std::fabs(baseGain(flat, Brightness::Camera, cameras) - 2.0) < 0.1);
+    CHECK(std::fabs(baseGain(flat, Brightness::Camera) - 4.0) < 0.01);     // no JPEG to match: filled
+}
+
 // ---- the window ---------------------------------------------------------------------
 static void wait(int ms)
 {
@@ -762,7 +1195,37 @@ static void test_window()
     CHECK_EQ(grid->model()->rowCount(), 1);
     detail->setFilter("exports");
     CHECK_EQ(grid->model()->rowCount(), 1);
+    // an export's original: the photo it was made from, whatever was made of it
+    CHECK_EQ(p.originalOf(beach + "/Exports/beach_0003.jpg"), beach + "/JPEG/beach_0003.jpg");
+    CHECK_EQ(p.originalOf(beach + "/Exports/beach_0001_clean.jpg"), beach + "/RAW/beach_0001.arw");         // (the RAW, of several of the name)
+    CHECK_EQ(p.originalOf(beach + "/Exports/beach_0001_clean_sidebyside.jpg"), beach + "/RAW/beach_0001.arw");
+    CHECK(p.originalOf(beach + "/Exports/elsewhere_0009.jpg").isEmpty());
+    // ...gone to from the export's menu: the lightbox, on the original, among all the photos
+    emit grid->menuAsked(0, QPoint(10, 10));
+    QAction *goTo = detail->findChild<QAction *>("goToOriginal");
+    CHECK(goTo != nullptr);
+    if (goTo)
+        goTo->trigger();
+    CHECK(box->isOpen());
+    CHECK_EQ(box->currentFile(), beach + "/JPEG/beach_0003.jpg");
+    for (QMenu *menu : detail->findChildren<QMenu *>())
+        menu->close();
+    key(box, Qt::Key_Escape);
+    CHECK_EQ(grid->model()->rowCount(), 7);
+    // search: only the photos with that in their name, within whatever the tab shows
+    auto *search = detail->findChild<QLineEdit *>("search");
+    CHECK(search != nullptr);
+    search->setText("0002");
+    CHECK_EQ(grid->model()->rowCount(), 1);
+    search->setText("BEACH_0001");
+    CHECK_EQ(grid->model()->rowCount(), 3);         // the JPEG, the RAW and the video of that name
+    detail->setFilter("raw");
+    CHECK_EQ(grid->model()->rowCount(), 1);
+    search->setText("nothing of the kind");
+    CHECK_EQ(grid->model()->rowCount(), 0);
+    search->clear();
     detail->setFilter("all");
+    CHECK_EQ(grid->model()->rowCount(), 7);
     wait(300);
     shot(&w, "5-grid-marked");
 
@@ -824,6 +1287,84 @@ static void test_window()
     import->reset();
 }
 
+// The lightbox's sliders, on a real (made) RAW file: A puts them out, moving one is kept
+// in the project, and C makes the cleaned JPEG with it.
+static void test_adjust()
+{
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/library/Made", file = path + "/RAW/made_0001.dng";
+    Project::create(path);
+    const int w = 1024, h = 768;
+    const Grid scene = madeScene(w, h);
+    Grid light(w, h);
+    for (int i = 0; i < w * h; ++i)
+        light.v[size_t(i)] = 3000 * scene.v[size_t(i)] * ((i / w + i % w) % 2 ? 1.0f : 0.6f);     // green, and red and blue dimmer
+    const Grid noisy = renoised(light, NoiseModel{4.0, 60.0}, 3);
+    QVector<quint16> readings(w * h);
+    for (int i = 0; i < w * h; ++i)
+        readings[i] = quint16(qBound(0.0f, std::round(noisy.v[size_t(i)] + 512), 16383.0f));
+    put(file, dng(w, h, readings));
+
+    QWidget window;
+    window.resize(1200, 800);
+    Loader loader;
+    Toaster toaster(&window);
+    Lightbox box(&loader, &toaster, &window);
+    window.show();
+    Project project(path);
+    CHECK(project.load());
+    int index = -1;
+    for (int i = 0; i < project.files.size(); ++i) {
+        if (project.files[i].filepath == file)
+            index = i;
+    }
+    CHECK(index >= 0);
+    box.open(&project, project.files, qMax(0, index));
+    QWidget *panel = box.findChild<QWidget *>("adjust");
+    auto *exposure = box.findChild<QSlider *>("slider0");
+    CHECK(panel && exposure);
+    CHECK(!panel->isVisible());
+    key(&box, Qt::Key_A);
+    CHECK(panel->isVisible());
+    auto *note = box.findChild<QLabel *>("cleanNote");
+    CHECK(note && note->text().startsWith("Cleaning"));
+    exposure->setValue(50);     // a stop up, while it is still being cleaned: on the file as it is
+    key(&box, Qt::Key_C);       // ...and a Clean JPG asked for before it is done: made when it is
+    CHECK(!QFile::exists(path + "/Exports/made_0001_clean.jpg"));
+    CHECK(waitFor([&] { return note->text().startsWith("Cleaned"); }, 60000));
+    CHECK(waitFor([&] { return QFile::exists(path + "/Exports/made_0001_clean.jpg"); }, 20000));
+    CHECK_EQ(Project(path).look(file).exposure, 1.0);
+    wait(400);
+    shot(&window, "9-adjusted");
+    // once cleaned, another is only developed and written
+    QFile::remove(path + "/Exports/made_0001_clean.jpg");
+    exposure->setValue(0);
+    key(&box, Qt::Key_C);
+    CHECK(waitFor([&] { return QFile::exists(path + "/Exports/made_0001_clean.jpg"); }, 20000));
+    wait(300);
+    key(&box, Qt::Key_A);
+    CHECK(!panel->isVisible());
+    // cleaned once, it stays cleaned: kept in the project, and read back when the photo is come to again
+    CHECK(hasKeptCleaning(file, path));
+    box.shut();
+    note->setText("-");
+    box.open(&project, project.files, qMax(0, index));
+    CHECK(waitFor([&] { return note->text().startsWith("Cleaned"); }, 30000));
+    CHECK(box.findChild<QPushButton *>("cleanAgain") != nullptr);
+
+    // what a right click brings up: the path copied, the picture and the file copied
+    QMenu *menu = photoMenu(&window, file, true, &loader, &toaster);
+    CHECK_EQ(menu->actions().size(), 4);        // (with the line between)
+    CHECK(menu->findChild<QAction *>("openFolder") != nullptr);
+    menu->findChild<QAction *>("copyPath")->trigger();
+    CHECK_EQ(QGuiApplication::clipboard()->text(), QDir::toNativeSeparators(file));
+    menu->findChild<QAction *>("copy")->trigger();
+    CHECK(waitFor([&] { return QGuiApplication::clipboard()->mimeData()->hasUrls(); }, 10000));
+    CHECK_EQ(QGuiApplication::clipboard()->mimeData()->urls().value(0), QUrl::fromLocalFile(file));
+    delete menu;
+    box.shut();
+}
+
 int main(int argc, char **argv)
 {
     QTemporaryDir home;         // tests never touch the real settings
@@ -840,12 +1381,16 @@ int main(int argc, char **argv)
         {"config", test_config},
         {"apps", test_apps},
         {"images", test_images},
+        {"raw", test_raw},
+        {"clean", test_clean},
+        {"light", test_light},
         {"darktable_edits", test_darktable_edits},
         {"project", test_project},
         {"convert", test_convert},
         {"import", test_import},
         {"updater", test_updater},
         {"window", test_window},
+        {"adjust", test_adjust},
     };
     for (const auto &t : tests) {
         if (!filter.isEmpty() && !t.first.contains(filter))

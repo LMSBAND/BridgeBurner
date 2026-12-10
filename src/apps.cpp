@@ -1,5 +1,7 @@
 #include "apps.h"
 
+#include <QUrl>
+#include <QDesktopServices>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -161,6 +163,23 @@ Ran runProgram(const QStringList &command, int timeoutMs)
 bool startDetached(const QStringList &command)
 {
     return !command.isEmpty() && QProcess::startDetached(command.first(), command.mid(1));
+}
+
+bool showInFolder(const QString &filepath)
+{
+    const QFileInfo info(filepath);
+#if defined(Q_OS_WIN)
+    return QProcess::startDetached("explorer", {"/select,", QDir::toNativeSeparators(info.absoluteFilePath())});
+#elif defined(Q_OS_MAC)
+    return QProcess::startDetached("open", {"-R", info.absoluteFilePath()});
+#else
+    // What the file managers on Linux agree on (Dolphin, Nautilus, Nemo, Thunar): asked over D-Bus.
+    const QString url = QString::fromLatin1(QUrl::fromLocalFile(info.absoluteFilePath()).toEncoded());
+    if (runProgram({"dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call",
+                    "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:" + url, "string:"}, 5000).ok)
+        return true;
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));     // none that answers: the folder alone
+#endif
 }
 
 QStringList findDarktableCli()

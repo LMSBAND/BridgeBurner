@@ -1,5 +1,10 @@
 #include "project.h"
 
+#include "clean.h"
+#include "images.h"
+
+#include <QPainter>
+
 #include "apps.h"
 #include "images.h"
 
@@ -271,6 +276,8 @@ Project::Deleted Project::deleteCulled()
             if (!f.remove()) {
                 result.errors << filename + ": " + f.errorString();
                 failed = true;
+            } else {
+                QFile::remove(keptCleaningPath(f.fileName(), m_path));     // its cleaning goes with it
             }
             break;
         }
@@ -341,6 +348,94 @@ QString Project::quickJpg(const QString &filepath, QString *error) const
 {
     const QString out = m_path + "/" + kExportsDir + "/" + stemOf(filepath) + ".jpg";
     return exportFullJpeg(filepath, out, error) ? out : QString();
+}
+
+QString Project::cleanJpg(const QString &filepath, QString *error, const std::function<void(int)> &said, const CleanedLight *held) const
+{
+    Cleaned cleaned;
+    if (held && !held->isNull()) {
+        cleaned.picture = developed(held->srgb, held->frame, held->gain, look(filepath));
+        if (cleanSideBySide())
+            cleaned.original = originalPicture(filepath, held->gain);
+    } else {
+        // cleaned before, and kept: read back. If not, cleaned now, and kept.
+        CleanedLight light = keptLight(filepath, m_path, cleanBrightness());
+        if (light.isNull())
+            light = cleanLight(filepath, cleanBrightness(), said, nullptr, m_path);
+        cleaned.error = light.error;
+        if (!light.isNull()) {
+            cleaned.picture = developed(light.srgb, light.frame, light.gain, look(filepath));
+            if (cleanSideBySide())
+                cleaned.original = originalPicture(filepath, light.gain);
+        }
+    }
+    if (cleaned.picture.isNull()) {
+        if (error)
+            *error = cleaned.error;
+        return QString();
+    }
+    const QString stem = m_path + "/" + kExportsDir + "/" + stemOf(filepath);
+    const QString out = stem + "_clean.jpg";
+    bool ok = saveJpeg(cleaned.picture, out, 95);
+    if (ok && !cleaned.original.isNull()) {
+        // the original on the left, a thin gap, the cleaned one on the right
+        const int gap = qMax(4, cleaned.picture.width() / 200);
+        QImage both(cleaned.original.width() + gap + cleaned.picture.width(), qMax(cleaned.original.height(), cleaned.picture.height()), QImage::Format_RGB888);
+        both.fill(Qt::black);
+        QPainter p(&both);
+        p.drawImage(0, 0, cleaned.original);
+        p.drawImage(cleaned.original.width() + gap, 0, cleaned.picture);
+        p.end();
+        ok = saveJpeg(both, stem + "_clean_sidebyside.jpg", 95);
+    }
+    if (!ok) {
+        if (error)
+            *error = QStringLiteral("The cleaned picture could not be written");
+        return QString();
+    }
+    return out;
+}
+
+QString Project::originalOf(const QString &exportPath) const
+{
+    QString stem = stemOf(QFileInfo(exportPath).fileName());
+    for (const char *made : {"_clean_sidebyside", "_clean"}) {
+        if (stem.endsWith(QLatin1String(made), Qt::CaseInsensitive)) {
+            stem.chop(int(qstrlen(made)));
+            break;
+        }
+    }
+    QString found;
+    for (const FileInfo &f : files) {
+        if (f.isExport || stemOf(QFileInfo(f.filepath).fileName()).compare(stem, Qt::CaseInsensitive) != 0)
+            continue;
+        if (f.type == FileType::Raw)
+            return f.filepath;
+        if (found.isEmpty())
+            found = f.filepath;
+    }
+    return found;
+}
+
+Look Project::look(const QString &filepath) const
+{
+    return Look::fromJson(loadMetadata(m_path).value("looks").toObject().value(QFileInfo(filepath).fileName()).toObject());
+}
+
+bool Project::setLook(const QString &filepath, const Look &look) const
+{
+    QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now)
+    QJsonObject looks = fresh.value("looks").toObject();
+    const QString name = QFileInfo(filepath).fileName();
+    if (look.isPlain())
+        looks.remove(name);
+    else
+        looks[name] = look.toJson();
+    if (looks.isEmpty())
+        fresh.remove("looks");
+    else
+        fresh["looks"] = looks;
+    return saveMetadata(m_path, fresh);
 }
 
 }  // namespace bb

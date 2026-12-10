@@ -11,6 +11,8 @@
 #include <QPixmap>
 #include <QSet>
 
+class QCheckBox;
+class QComboBox;
 class QButtonGroup;
 class QLabel;
 class QLineEdit;
@@ -81,9 +83,11 @@ signals:
     void opened(int row);
     void cullClicked(int row);
     void keepClicked(int row);
+    void menuAsked(int row, const QPoint &at);       // a right click on a photo; at: on the screen
 
 protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
 };
@@ -103,6 +107,7 @@ signals:
 
 private:
     void show();            // the files the filter lets through, and the numbers
+    void showOriginal(const QString &exportPath);   // the photo an export was made from, in the lightbox
     void mark(int row, bool culled);
     void deleteCulled();
     Loader *m_loader;
@@ -110,6 +115,7 @@ private:
     Lightbox *m_lightbox;
     Project m_project;
     QString m_filter = "all";
+    QLineEdit *m_search;    // only the files with this in their name are shown
     FileModel *m_model;
     FileGrid *m_grid;
     QLabel *m_name, *m_total, *m_culled, *m_kept, *m_empty;
@@ -136,6 +142,8 @@ private:
     Toaster *m_toaster;
     QLineEdit *m_library;
     QLabel *m_ffmpeg;
+    QComboBox *m_brightness;
+    QCheckBox *m_sideBySide;
 };
 
 // ---- the window --------------------------------------------------------------------------

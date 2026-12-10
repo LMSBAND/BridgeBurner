@@ -8,6 +8,10 @@
 #include "widgets.h"
 
 #include <QButtonGroup>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
@@ -26,6 +30,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTextBrowser>
@@ -384,6 +389,13 @@ void FileGrid::mouseReleaseEvent(QMouseEvent *event)
         emit opened(index.row());
 }
 
+void FileGrid::contextMenuEvent(QContextMenuEvent *event)
+{
+    const QModelIndex index = indexAt(event->pos());
+    if (index.isValid())
+        emit menuAsked(index.row(), event->globalPos());
+}
+
 void FileGrid::mouseMoveEvent(QMouseEvent *event)
 {
     QListView::mouseMoveEvent(event);
@@ -475,6 +487,18 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
             m_exportsTab = tab;
     }
     tabs->addStretch();
+    m_search = new QLineEdit;
+    m_search->setObjectName("search");
+    m_search->setPlaceholderText(tr("Search by name (Ctrl+F)"));
+    m_search->setClearButtonEnabled(true);
+    m_search->setFixedWidth(240);
+    tabs->addWidget(m_search);
+    connect(m_search, &QLineEdit::textChanged, this, [this] { show(); });
+    auto *find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this] {
+        m_search->setFocus();
+        m_search->selectAll();
+    });
     box->addWidget(filters);
 
     m_model = new FileModel(loader, this);
@@ -488,6 +512,19 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     connect(m_grid, &FileGrid::opened, this, [this](int row) { m_lightbox->open(&m_project, m_model->files(), row); });
     connect(m_grid, &FileGrid::cullClicked, this, [this](int row) { mark(row, true); });
     connect(m_grid, &FileGrid::keepClicked, this, [this](int row) { mark(row, false); });
+    connect(m_grid, &FileGrid::menuAsked, this, [this](int row, const QPoint &at) {
+        const FileInfo f = m_model->files().value(row);
+        if (f.filepath.isEmpty())
+            return;
+        QMenu *menu = photoMenu(this, f.filepath, f.canThumbnail, m_loader, m_toaster);
+        if (f.isExport) {
+            QAction *original = menu->addAction(tr("Go to Original"));
+            original->setObjectName("goToOriginal");
+            connect(original, &QAction::triggered, this, [this, f] { showOriginal(f.filepath); });
+        }
+        menu->popup(at);
+    });
+    connect(m_lightbox, &Lightbox::originalAsked, this, &DetailPage::showOriginal);
 
     connect(m_lightbox, &Lightbox::changed, this, [this] {
         // (the grid is behind the lightbox, and is shown again as the filter has it when that closes)
@@ -517,6 +554,7 @@ bool DetailPage::open(const QString &path)
     m_name->setText(m_project.name());
     m_notes->setPlainText(m_project.notes());
     m_notesPanel->hide();
+    m_search->clear();
     // Whatever has no thumbnail yet gets one now, behind what the grid asks for.
     for (const FileInfo &f : m_project.files) {
         if (f.canThumbnail)
@@ -569,6 +607,15 @@ void DetailPage::show()
                 files.append(f);
         }
     }
+    const QString wanted = m_search->text().trimmed();
+    if (!wanted.isEmpty()) {
+        QVector<FileInfo> named;
+        for (const FileInfo &f : files) {
+            if (f.shown().contains(wanted, Qt::CaseInsensitive) || f.filename.contains(wanted, Qt::CaseInsensitive))
+                named.append(f);
+        }
+        files = named;
+    }
     m_model->setFiles(files);
     m_grid->setVisible(!files.isEmpty());
     m_empty->setVisible(files.isEmpty());
@@ -576,6 +623,25 @@ void DetailPage::show()
     m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));
     m_kept->setText(tr("%1 kept").arg(m_project.keptCount()));
     m_exportsTab->setText(m_project.exports.isEmpty() ? tr("Exports") : tr("Exports (%1)").arg(m_project.exports.size()));
+}
+
+void DetailPage::showOriginal(const QString &exportPath)
+{
+    const QString original = m_project.originalOf(exportPath);
+    if (original.isEmpty()) {
+        m_toaster->show(tr("The photo %1 was made from is not in this project").arg(QFileInfo(exportPath).fileName()), "error");
+        return;
+    }
+    // among all the project's photos, in the lightbox
+    m_search->clear();
+    setFilter("all");
+    const QVector<FileInfo> &files = m_model->files();
+    for (int row = 0; row < files.size(); ++row) {
+        if (files[row].filepath == original) {
+            m_lightbox->open(&m_project, files, row);
+            return;
+        }
+    }
 }
 
 void DetailPage::mark(int row, bool culled)
@@ -666,6 +732,28 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     box->addWidget(m_ffmpeg);
 
     box->addSpacing(16);
+    box->addWidget(label(tr("Clean JPG"), "h3"));
+    auto *bright = new QHBoxLayout;
+    bright->addWidget(label(tr("Brightness"), "stat"));
+    m_brightness = new QComboBox;
+    m_brightness->setObjectName("cleanBrightness");
+    m_brightness->addItem(tr("As the camera showed it"), int(Brightness::Camera));
+    m_brightness->addItem(tr("Brightened to fill the range"), int(Brightness::Fill));
+    m_brightness->addItem(tr("As the sensor counted it"), int(Brightness::Sensor));
+    bright->addWidget(m_brightness);
+    bright->addStretch();
+    box->addLayout(bright);
+    box->addWidget(label(tr("How bright a cleaned picture starts out, before any adjusting. \"As the camera showed it\" matches the JPEG the "
+                            "camera put in the RAW file, so a picture taken dark stays dark."), "help"));
+    m_sideBySide = new QCheckBox(tr("Also save the original beside it (name_clean_sidebyside.jpg)"));
+    m_sideBySide->setObjectName("cleanSideBySide");
+    box->addWidget(m_sideBySide);
+    connect(m_brightness, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        setCleanBrightness(Brightness(m_brightness->itemData(index).toInt()));
+    });
+    connect(m_sideBySide, &QCheckBox::toggled, this, [](bool on) { setCleanSideBySide(on); });
+
+    box->addSpacing(16);
     box->addWidget(label(tr("Keyboard Shortcuts"), "h3"));
     QLabel *keys = label(tr("<table cellspacing='6'>"
                             "<tr><td><b>&larr; / &rarr;</b></td><td>Navigate images</td></tr>"
@@ -676,6 +764,8 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
                             "<tr><td><b>G</b></td><td>Open in GIMP</td></tr>"
                             "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
                             "<tr><td><b>J</b></td><td>Quick JPG export</td></tr>"
+                            "<tr><td><b>C</b></td><td>Clean JPG (RAW)</td></tr>"
+                            "<tr><td><b>A</b></td><td>Adjust light and colour (RAW)</td></tr>"
                             "<tr><td><b>P</b></td><td>Play a video</td></tr></table>"), "stat");
     keys->setTextFormat(Qt::RichText);
     box->addWidget(keys);
@@ -694,6 +784,8 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
 void SettingsPage::reload()
 {
     m_library->setText(QDir::toNativeSeparators(libraryPath()));
+    m_brightness->setCurrentIndex(m_brightness->findData(int(cleanBrightness())));
+    m_sideBySide->setChecked(cleanSideBySide());
     auto version = std::make_shared<QString>();
     m_loader->run(this, [=] { *version = ffmpegVersion(); }, [=] {
         m_ffmpeg->setText(version->isEmpty() ? tr("FFmpeg not found - video conversion will not work") : *version);
@@ -835,6 +927,8 @@ void MainWindow::showHelp()
         "<tr><td><b>G</b></td><td>Open in GIMP (RAW files go as a TIFF)</td></tr>"
         "<tr><td><b>D</b></td><td>Open in darktable</td></tr>"
         "<tr><td><b>J</b></td><td>Quick JPG (full-res, with darktable edits) to Exports/</td></tr>"
+        "<tr><td><b>C</b></td><td>Clean JPG: a RAW file with its noise taken off and its blur undone, to Exports/</td></tr>"
+        "<tr><td><b>A</b></td><td>Adjust a RAW file's light and colour: what Clean JPG then makes of it</td></tr>"
         "<tr><td><b>P</b></td><td>Play a video in your video player</td></tr>"
         "<tr><td><b>Esc</b></td><td>Close lightbox</td></tr></table>"
         "<h3 style='color:#FF00FF'>Import Features</h3><ul>"
