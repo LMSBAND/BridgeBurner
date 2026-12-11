@@ -61,6 +61,10 @@ public:
     QImage beforePicture() const { return m_beforeImage; }
     Look beforeLook() const { return m_beforeLook; }
     int spotCount() const { return int(m_spots.size()); }
+    static bool saveProfile(const QString &name, const Look &look);     // (light and colour only)
+    static QStringList profileNames();
+    static Look profile(const QString &name);
+    void useProfile(const QString &name);
     void setFoundFaces(const std::vector<Look::Spotlight> &found);      // (for the tests: faces as if found)
     bool cropping() const { return m_cropping; }
     bool glassPinned() const { return m_pinned; }
@@ -158,6 +162,17 @@ private:
     QPushButton *m_cropButton;
     bool m_cropping = false;
     double m_crop[4] = {0, 0, 1, 1};    // the shown file's crop, as its Look has it
+    int m_quarter = 0;                  // ...and its turns, and its level
+    double m_angle = 0;
+    QSlider *m_level = nullptr;
+    QWidget *m_levelRow;
+    bool m_thirds = false;              // the thirds drawn over the photo (T; and always while cropping)
+    QSizeF uprightSize() const;         // the shown photo's size upright, before it is turned or levelled
+    QPointF turnedOf(double ux, double uy) const;       // a place of it there, in the turned picture (as shares)
+    QPointF uprightOf(QPointF turned) const;            // ...and back
+    double turnedScale() const;
+    void turnBy(int quarters);
+    bool eventFilter(QObject *watched, QEvent *event) override;     // (a double click on a slider: back to nought)
     std::vector<Look::Spot> m_heal;     // ...and its healed spots
     // Spotlights: the faces found in the shown photo (and those its Look already has), each with
     // its own light and detail. One is picked by a click on it, and its sliders are on the left.
@@ -198,6 +213,12 @@ private:
     QLabel *m_recentName;
     void recent(int by);                // the sliders set as the next (or the one before) of them has them
     void recentState();
+    // Profiles: light and colour settings kept under a name, for any photo in any project (in the
+    // settings, "profiles"). Put on a photo, they leave its crop, turns, revived spots and faces as they are.
+    QComboBox *m_profiles = nullptr;
+    void profilesFill();
+    void profilePicked(int index);
+    void putOn(Look look);              // the light and colour of `look` on the shown photo, what is its own kept
     // Each photo's own way back, for as long as the program is open: the settings it has had here, one after another.
     struct Past {
         QVector<Look> looks;
@@ -227,6 +248,7 @@ private:
     bool m_clipping = false;
     QPixmap m_clipped;                  // what is clipped of the fitted picture, to lay over it
     QWidget *m_panel;
+    QWidget *m_panelInner;              // what is in it, which scrolls when the window is too short for all of it
     QSlider *m_sliders[Sliders] = {};
     QPushButton *m_headings[3] = {};    // "Light", "Colour", "Mixer": each folds its section away, or out (kept so)
     QString m_colouredFor;              // the colours the sliders were last given

@@ -39,6 +39,7 @@
 
 #include <QImage>
 #include <QJsonObject>
+#include <QPointF>
 
 #include <vector>
 
@@ -53,7 +54,17 @@ struct Look {
     double film = 0;                                    // -1 (cool highlights, warm shadows) to 1 (warm highlights, cool shadows)
     double blacks = 0;                                  // -1 (black lifted to grey) to 1 (black a quarter of the way up)
     double whites = 0;                                  // -1 (white dulled) to 1 (white a quarter of the way down)
-    double crop[4] = {0, 0, 1, 1};                      // the part that is kept, of the upright picture: left, top, right, bottom (0 to 1)
+    // Turned and levelled: so many quarter turns clockwise (0 to 3), then turned by `angle` degrees
+    // (clockwise; -45 to 45) to set a horizon level, and cut down to the largest picture of its
+    // own shape that the turned one holds, so no corner is empty.
+    int quarter = 0;
+    double angle = 0;
+    // Where a place of the upright picture (W x H dots) is in the turned and levelled one, and back
+    // (both as shares of each); and how much wider a share of the upright picture's width is there.
+    QPointF toTurned(QPointF upright, double W, double H) const;
+    QPointF fromTurned(QPointF turned, double W, double H) const;
+    double turnedScale(double W, double H) const;
+    double crop[4] = {0, 0, 1, 1};                      // the part that is kept, of the turned picture: left, top, right, bottom (0 to 1)
     // The mixer: for each band of colour, its hue turned (-1 to 1: a twelfth of the way round either
     // way), its colour (-1 none of it, 1 twice as much), its light (-1 a stop down, 1 a stop up).
     enum { Bands = 8 };

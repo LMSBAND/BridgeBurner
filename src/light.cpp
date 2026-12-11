@@ -33,10 +33,55 @@ bool Look::isMixed() const
     return false;
 }
 
+// The picture after its quarter turns (wq x hq dots), and the share of it kept once levelled.
+static void turnedFrame(const Look &l, double W, double H, double *wq, double *hq, double *kept)
+{
+    const bool side = l.quarter % 2;
+    *wq = side ? H : W;
+    *hq = side ? W : H;
+    const double a = std::fabs(l.angle) * M_PI / 180, c = std::cos(a), sn = std::sin(a);
+    *kept = std::min(*wq / (*wq * c + *hq * sn), *hq / (*wq * sn + *hq * c));
+}
+
+QPointF Look::toTurned(QPointF up, double W, double H) const
+{
+    double wq, hq, kept;
+    turnedFrame(*this, W, H, &wq, &hq, &kept);
+    // the quarter turns (clockwise), as shares
+    QPointF q = up;
+    for (int k = 0; k < quarter; ++k)
+        q = QPointF(1 - q.y(), q.x());
+    // ...then the level: about the middle, in dots, clockwise
+    const double a = angle * M_PI / 180, c = std::cos(a), sn = std::sin(a);
+    const double dx = (q.x() - 0.5) * wq, dy = (q.y() - 0.5) * hq;
+    const double rx = dx * c - dy * sn, ry = dx * sn + dy * c;
+    return QPointF(rx / (kept * wq) + 0.5, ry / (kept * hq) + 0.5);
+}
+
+QPointF Look::fromTurned(QPointF t, double W, double H) const
+{
+    double wq, hq, kept;
+    turnedFrame(*this, W, H, &wq, &hq, &kept);
+    const double a = angle * M_PI / 180, c = std::cos(a), sn = std::sin(a);
+    const double rx = (t.x() - 0.5) * kept * wq, ry = (t.y() - 0.5) * kept * hq;
+    const double dx = rx * c + ry * sn, dy = -rx * sn + ry * c;
+    QPointF q(dx / wq + 0.5, dy / hq + 0.5);
+    for (int k = 0; k < quarter; ++k)
+        q = QPointF(q.y(), 1 - q.x());
+    return q;
+}
+
+double Look::turnedScale(double W, double H) const
+{
+    double wq, hq, kept;
+    turnedFrame(*this, W, H, &wq, &hq, &kept);
+    return W / (kept * wq);
+}
+
 bool Look::isPlain() const
 {
     return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
-           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && heal.empty() && !isMixed()
+           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && quarter == 0 && angle == 0 && heal.empty() && !isMixed()
            && std::none_of(spotlights.begin(), spotlights.end(), [](const Spotlight &s) { return s.asks(); });
 }
 
@@ -61,6 +106,9 @@ QJsonObject Look::toJson() const
     put("whites", whites);
     if (isCropped())
         j["crop"] = QJsonArray{crop[0], crop[1], crop[2], crop[3]};
+    if (quarter)
+        j["quarter"] = quarter;
+    put("angle", angle);
     if (isMixed()) {
         QJsonObject bands;
         for (int i = 0; i < Bands; ++i) {
@@ -98,6 +146,8 @@ Look Look::fromJson(const QJsonObject &j)
     l.vibrance = get("vibrance", 1);
     l.saturation = get("saturation", 1);
     l.vignette = get("vignette", 1);
+    l.quarter = ((j.value("quarter").toInt() % 4) + 4) % 4;
+    l.angle = get("angle", 45);
     l.film = get("film", 1);
     l.blacks = get("blacks", 1);
     l.whites = get("whites", 1);
@@ -732,7 +782,20 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
             }
         }
     });
-    const QImage upright = frame.turn ? out.transformed(QTransform().rotate(frame.turn)) : out;
+    QImage upright = frame.turn ? out.transformed(QTransform().rotate(frame.turn)) : out;
+    // turned and levelled, and cut down to what the turned picture holds
+    if (look.quarter || look.angle != 0) {
+        const double W = upright.width(), H = upright.height();
+        if (look.quarter)
+            upright = upright.transformed(QTransform().rotate(90 * look.quarter));
+        if (look.angle != 0) {
+            double wq, hq, kept;
+            turnedFrame(look, W, H, &wq, &hq, &kept);
+            const QImage turned = upright.transformed(QTransform().rotate(look.angle), Qt::SmoothTransformation);
+            const int kw = std::max(1, int(std::floor(kept * wq))), kh = std::max(1, int(std::floor(kept * hq)));
+            upright = turned.copy(QRect((turned.width() - kw) / 2, (turned.height() - kh) / 2, kw, kh)).convertToFormat(QImage::Format_RGB888);
+        }
+    }
     if (!look.isCropped())
         return upright;
     const int x0 = int(std::lround(look.crop[0] * upright.width())), y0 = int(std::lround(look.crop[1] * upright.height()));

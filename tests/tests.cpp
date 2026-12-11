@@ -1431,6 +1431,33 @@ static void test_light()
         const QRgb other = developed(bright, plain, 1.0, cool).pixel(3, 3);
         CHECK(qBlue(other) > qRed(other));
     }
+    // turned and levelled: a quarter turn swaps its sides; levelled, it is cut down to what the turned
+    // picture holds, in its own shape; a place found in the turned picture is found back where it was
+    {
+        Grid wide[3] = {Grid(300, 200, 0.2f), Grid(300, 200, 0.2f), Grid(300, 200, 0.2f)};
+        RawFrame plain;
+        Look turned;
+        turned.quarter = 1;
+        CHECK(developed(wide, plain, 1.0, turned).size() == QSize(200, 300));
+        Look level;
+        level.angle = 10;
+        const QImage straight = developed(wide, plain, 1.0, level);
+        CHECK(straight.width() < 300 && straight.width() > 220 && std::fabs(double(straight.width()) / straight.height() - 1.5) < 0.02);
+        const Look back = Look::fromJson(level.toJson());
+        CHECK(back.angle == 10 && !back.isPlain());
+        Look both;
+        both.quarter = 3;
+        both.angle = -7.5;
+        CHECK(Look::fromJson(both.toJson()).quarter == 3);
+        for (const QPointF &at : {QPointF(0.3, 0.6), QPointF(0.5, 0.5), QPointF(0.81, 0.12)}) {
+            const QPointF there = both.toTurned(at, 300, 200), again = both.fromTurned(there, 300, 200);
+            CHECK(std::fabs(again.x() - at.x()) < 1e-9 && std::fabs(again.y() - at.y()) < 1e-9);
+        }
+        Look onlyQuarter;
+        onlyQuarter.quarter = 1;
+        const QPointF corner = onlyQuarter.toTurned(QPointF(0, 0), 300, 200);       // (the top left, a quarter turn clockwise: the top right)
+        CHECK(std::fabs(corner.x() - 1) < 1e-9 && std::fabs(corner.y()) < 1e-9);
+    }
     // spotlights: a face's light raised (and its eyes'), kept with the Look; away from it, the picture as it was
     {
         Grid flat[3] = {Grid(200, 150, 0.1f), Grid(200, 150, 0.1f), Grid(200, 150, 0.1f)};
@@ -2393,6 +2420,55 @@ static void test_adjust()
         }
         wait(800);
         CHECK(Project(path).look(file).heal.empty());
+    }
+    // a profile: the light and colour saved under a name, and put on a photo (its crop its own)
+    {
+        auto *contrast = box.findChild<QSlider *>("slider1");
+        contrast->setValue(42);
+        Look saved;
+        saved.contrast = 0.42;
+        saved.crop[0] = 0.3;            // (not kept in a profile)
+        CHECK(Lightbox::saveProfile("Punchy", saved));
+        CHECK(Lightbox::profileNames().contains("Punchy"));
+        CHECK(!Lightbox::profile("Punchy").isCropped() && Lightbox::profile("Punchy").contrast == 0.42);
+        contrast->setValue(0);
+        box.useProfile("Punchy");
+        CHECK_EQ(contrast->value(), 42);
+        wait(700);
+        CHECK(Project(path).look(file).contrast == 0.42 && !Project(path).look(file).isCropped());
+        key(&box, Qt::Key_A);
+        key(&box, Qt::Key_A);       // (the panel put away and out again: the list is read then)
+        auto *profiles = box.findChild<QComboBox *>("profiles");
+        CHECK(profiles && profiles->findData(QString("Punchy")) > 0);
+        contrast->setValue(0);
+        wait(700);
+    }
+    // a double click on a slider puts it back to nought; the level and the quarter turns are there while cropping; T draws the thirds
+    {
+        auto *contrast = box.findChild<QSlider *>("slider1");
+        contrast->setValue(35);
+        QMouseEvent twice(QEvent::MouseButtonDblClick, QPoint(10, 5), contrast->mapToGlobal(QPoint(10, 5)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(contrast, &twice);
+        CHECK_EQ(contrast->value(), 0);
+        auto *level = box.findChild<QSlider *>("level");
+        CHECK(level && !level->isVisible());
+        key(&box, Qt::Key_R);
+        CHECK(level->isVisible());
+        level->setValue(25);            // 2.5 degrees
+        box.findChild<QPushButton *>("turnRight")->click();
+        wait(900);
+        const Look turnedLook = Project(path).look(file);
+        CHECK(turnedLook.angle == 2.5 && turnedLook.quarter == 1);
+        shot(&window, "9-level");
+        level->setValue(0);
+        box.findChild<QPushButton *>("turnLeft")->click();
+        key(&box, Qt::Key_R);
+        wait(900);
+        const Look straightened = Project(path).look(file);
+        CHECK(straightened.angle == 0 && straightened.quarter == 0);
+        key(&box, Qt::Key_T);
+        shot(&window, "9-thirds");
+        key(&box, Qt::Key_T);
     }
     // R: cropping. The whole photo with the kept part marked; a drag marks another, which is kept with the Look.
     {

@@ -6,7 +6,8 @@
 #   packaging/release.sh 3.0.1 new.md     ...or the lines of new.md
 #   packaging/release.sh -n               build and test everything here, send nothing anywhere
 #   packaging/release.sh --mac [3.4.2]    the two Mac disk images, built for the newest release (or the
-#                                         one named) and put in it
+#                                         one named) and put in it: a pipeline of its own, run after
+#                                         the release (Linux and Windows) is out
 # A release makes no Mac build of its own: they take most of the time, and Bryan has
 # them made once a day's work is done ("do not make an apple distro unless I specify
 # it"). Until then a release carries the newest Mac disk images there are, each shown
@@ -123,10 +124,21 @@ if [ -z "$TRY" ]; then
     git push -q origin master
 fi
 
-echo "== the AppImage and the .tar.gz"
-packaging/appimage.sh >"$TOP/build/release-appimage.log" 2>&1 || { tail -30 "$TOP/build/release-appimage.log"; exit 1; }
-echo "== the Windows installer"
-packaging/windows.sh >"$TOP/build/release-windows.log" 2>&1 || { tail -30 "$TOP/build/release-windows.log"; exit 1; }
+# Linux and Windows are built side by side, each on its own (they share nothing but dist/):
+# each one's log says how it went, and either failing stops the release.
+echo "== the AppImage and the .tar.gz, and the Windows installer, side by side"
+packaging/appimage.sh >"$TOP/build/release-appimage.log" 2>&1 &
+LINUX=$!
+packaging/windows.sh >"$TOP/build/release-windows.log" 2>&1 &
+WINDOWS=$!
+LINUX_OK=1
+WINDOWS_OK=1
+wait $LINUX || LINUX_OK=
+wait $WINDOWS || WINDOWS_OK=
+[ -n "$LINUX_OK" ] || { echo "The Linux build failed:"; tail -30 "$TOP/build/release-appimage.log"; }
+[ -n "$WINDOWS_OK" ] || { echo "The Windows build failed:"; tail -30 "$TOP/build/release-windows.log"; }
+[ -n "$LINUX_OK" ] && [ -n "$WINDOWS_OK" ] || exit 1
+echo "== Linux and Windows built"
 built=$(dist/BridgeBurner-x86_64.AppImage --version)
 [ "$built" = "bridgeburner $VERSION" ] || { echo "The AppImage says \"$built\", not $VERSION."; exit 1; }
 

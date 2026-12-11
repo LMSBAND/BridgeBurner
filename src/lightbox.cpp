@@ -19,6 +19,8 @@
 #include <QGuiApplication>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -30,6 +32,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSlider>
 #include <QStyle>
@@ -240,7 +243,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
                         "<b>Undo</b> Ctrl+Z &nbsp; <b>Redo</b> Ctrl+Y<br><br>"
                         "<b>Side by side</b> (S): before on the left; with the glass, both look at one place<br>"
                         "<b>Before</b> (B): cropped, as bright<br><b>Shift+B</b>: as the camera had it<br><br>"
-                        "<b>Crop</b> (R) &nbsp; <b>Clip</b> (L) &nbsp; <b>Clean</b> (C)<br><br>"
+                        "<b>Crop</b> (R): Level and quarter turns there &nbsp; <b>Thirds</b> (T)<br>"
+                        "<b>Clip</b> (L) &nbsp; <b>Clean</b> (C) &nbsp; double click a slider: back to nought<br><br>"
                         "<b>Quick JPG</b> (J): with the glass in it, if it is held<br><br>"
                         "<b>H</b>: hide this (and again to show it)"));
     m_guide->hide();
@@ -295,7 +299,20 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_panel->setObjectName("adjust");
     m_panel->setStyleSheet("#adjust { background: rgba(20, 20, 30, 235); border: 1px solid #404050; border-radius: 6px; } QLabel { color: #E0E0E0; }");
     m_panel->setAttribute(Qt::WA_StyledBackground);
-    auto *column = new QVBoxLayout(m_panel);
+    // (what is in the panel scrolls, in a window too short for it: squeezed, its rows ran into each other)
+    auto *outer = new QVBoxLayout(m_panel);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto *scroller = new QScrollArea;
+    scroller->setObjectName("adjustScroll");
+    scroller->setFrameShape(QFrame::NoFrame);
+    scroller->setWidgetResizable(true);
+    scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroller->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget#adjustInner { background: transparent; }");
+    outer->addWidget(scroller);
+    m_panelInner = new QWidget;
+    m_panelInner->setObjectName("adjustInner");
+    scroller->setWidget(m_panelInner);
+    auto *column = new QVBoxLayout(m_panelInner);
     column->setContentsMargins(12, 10, 12, 12);
     column->setSpacing(2);
     // The sliders are drawn by Qt's own Fusion style on every machine, not by the machine's:
@@ -475,6 +492,48 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         makeBefore();
     });
     column->addWidget(m_cropShape);
+    // While cropping: the level (a horizon set straight, a tenth of a degree a step) and quarter turns.
+    m_levelRow = new QWidget;
+    {
+        auto *line = new QHBoxLayout(m_levelRow);
+        line->setContentsMargins(0, 2, 0, 2);
+        line->setSpacing(6);
+        QLabel *name = new QLabel(tr("Level"));
+        name->setFixedWidth(44);
+        line->addWidget(name);
+        m_level = new QSlider(Qt::Horizontal);
+        m_level->setObjectName("level");
+        m_level->setRange(-450, 450);
+        m_level->setPageStep(10);
+        m_level->setFocusPolicy(Qt::NoFocus);
+        if (plain)
+            m_level->setStyle(plain);
+        m_level->setToolTip(tr("Turns the photo to set a horizon level, a tenth of a degree a step. Double click: back to level."));
+        line->addWidget(m_level, 1);
+        QLabel *degrees = new QLabel(QStringLiteral("0.0\u00B0"));
+        degrees->setFixedWidth(46);
+        degrees->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        line->addWidget(degrees);
+        QPushButton *left = button(QStringLiteral("\u21BA")), *right = button(QStringLiteral("\u21BB"));
+        left->setObjectName("turnLeft");
+        right->setObjectName("turnRight");
+        for (QPushButton *b : {left, right}) {
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setStyleSheet("QPushButton { padding: 0; min-width: 30px; max-width: 30px; font-size: 16px; }");
+            line->addWidget(b);
+        }
+        left->setToolTip(tr("A quarter turn to the left"));
+        right->setToolTip(tr("A quarter turn to the right"));
+        connect(left, &QPushButton::clicked, this, [this] { turnBy(-1); });
+        connect(right, &QPushButton::clicked, this, [this] { turnBy(1); });
+        connect(m_level, &QSlider::valueChanged, this, [this, degrees](int v) {
+            degrees->setText(QString::number(v / 10.0, 'f', 1) + QStringLiteral("\u00B0"));
+            m_angle = v / 10.0;
+            lookChanged();
+        });
+    }
+    column->addWidget(m_levelRow);
+    m_levelRow->hide();
     connect(m_clip, &QPushButton::clicked, this, [this](bool on) { clipping(on); });
     // The settings last made on other photos, to step back through: each is put on this one's sliders.
     m_recentBack = button(QStringLiteral("<"));
@@ -499,6 +558,13 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     recently->addWidget(m_recentForth);
     column->addLayout(recently);
     column->addWidget(m_recentName);
+    m_profiles = dropdown();
+    m_profiles->setObjectName("profiles");
+    m_profiles->setFocusPolicy(Qt::NoFocus);
+    m_profiles->setToolTip(tr("Light and colour settings kept under a name, to put on any photo"));
+    column->addWidget(m_profiles);
+    connect(m_profiles, QOverload<int>::of(&QComboBox::activated), this, [this](int index) { profilePicked(index); });
+    profilesFill();
     m_recentOrder = button(tr("Latest"));
     m_recentOrder->setObjectName("recentOrder");
     m_recentOrder->setFocusPolicy(Qt::NoFocus);
@@ -524,6 +590,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     column->addWidget(m_cleanNote);
     connect(reset, &QPushButton::clicked, this, [this] { slidersTo(Look()); lookChanged(); });
     colour();
+    for (QSlider *slider : findChildren<QSlider *>())
+        slider->installEventFilter(this);
     mixBand(0);
     m_panel->hide();
     m_keep_soon = new QTimer(this);
@@ -863,6 +931,8 @@ void Lightbox::adjust(bool on)
     const bool adjustable = (f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport;
     m_adjust->setChecked(on && adjustable);
     m_panel->setVisible(on && adjustable);
+    if (m_panel->isVisible())
+        profilesFill();         // (saved meanwhile, perhaps, on another photo)
     surfaceOn(m_panel->isVisible());
     if (!m_panel->isVisible())
         keepLook();
@@ -885,6 +955,8 @@ Look Lightbox::slidersLook() const
     for (int i = 0; i < Sliders; ++i)
         *to[i] = m_sliders[i]->value() / (i == 0 ? 50.0 : 100.0);      // exposure: two stops either way
     std::copy(m_crop, m_crop + 4, l.crop);
+    l.quarter = m_quarter;
+    l.angle = m_angle;
     l.heal = m_heal;
     l.spotlights = m_spots;
     for (int i = 0; i < Look::Bands; ++i)
@@ -895,6 +967,12 @@ Look Lightbox::slidersLook() const
 void Lightbox::slidersTo(const Look &l)
 {
     std::copy(l.crop, l.crop + 4, m_crop);
+    m_quarter = l.quarter;
+    m_angle = l.angle;
+    if (m_level) {
+        const QSignalBlocker quiet(m_level);
+        m_level->setValue(qRound(l.angle * 10));
+    }
     m_heal = l.heal;
     m_spots = l.spotlights;
     mergeSpots();
@@ -943,6 +1021,100 @@ void Lightbox::recentFill()
     recentState();
 }
 
+// ---- profiles --------------------------------------------------------------------------------
+
+static Look lightAndColour(Look look)
+{
+    // (what a profile keeps: not where things are in the photo, which are that photo's own)
+    std::fill(look.crop, look.crop + 4, 0.0);
+    look.crop[2] = look.crop[3] = 1;
+    look.quarter = 0;
+    look.angle = 0;
+    look.heal.clear();
+    look.spotlights.clear();
+    return look;
+}
+
+bool Lightbox::saveProfile(const QString &name, const Look &look)
+{
+    if (name.trimmed().isEmpty())
+        return false;
+    QSettings settings;
+    QJsonObject all = QJsonDocument::fromJson(settings.value("profiles").toByteArray()).object();
+    all[name.trimmed()] = lightAndColour(look).toJson();
+    settings.setValue("profiles", QJsonDocument(all).toJson(QJsonDocument::Compact));
+    return true;
+}
+
+QStringList Lightbox::profileNames()
+{
+    QStringList names = QJsonDocument::fromJson(QSettings().value("profiles").toByteArray()).object().keys();
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+Look Lightbox::profile(const QString &name)
+{
+    return Look::fromJson(QJsonDocument::fromJson(QSettings().value("profiles").toByteArray()).object().value(name).toObject());
+}
+
+void Lightbox::profilesFill()
+{
+    const QSignalBlocker quiet(m_profiles);
+    m_profiles->clear();
+    m_profiles->addItem(tr("Profiles..."), QString());
+    for (const QString &name : profileNames())
+        m_profiles->addItem(tr("Use: %1").arg(name), name);
+    m_profiles->addItem(tr("Save these settings as a profile..."), QStringLiteral("\nsave"));
+    if (!profileNames().isEmpty())
+        m_profiles->addItem(tr("Delete a profile..."), QStringLiteral("\ndelete"));
+    m_profiles->setCurrentIndex(0);
+}
+
+void Lightbox::putOn(Look look)
+{
+    look = lightAndColour(look);
+    std::copy(m_crop, m_crop + 4, look.crop);
+    look.quarter = m_quarter;
+    look.angle = m_angle;
+    look.heal = m_heal;
+    look.spotlights = m_spots;
+    slidersTo(look);
+    lookChanged();
+}
+
+void Lightbox::useProfile(const QString &name)
+{
+    putOn(profile(name));
+    m_toaster->show(tr("Profile %1 put on").arg(name), "success");
+}
+
+void Lightbox::profilePicked(int index)
+{
+    const QString what = m_profiles->itemData(index).toString();
+    m_profiles->setCurrentIndex(0);
+    if (what == "\nsave") {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Save a Profile"), tr("A name for these light and colour settings:"), QLineEdit::Normal, QString(), &ok);
+        if (ok && saveProfile(name, slidersLook())) {
+            m_toaster->show(tr("Saved as profile %1").arg(name.trimmed()), "success");
+            profilesFill();
+        }
+    } else if (what == "\ndelete") {
+        bool ok = false;
+        const QString name = QInputDialog::getItem(this, tr("Delete a Profile"), tr("Which profile?"), profileNames(), 0, false, &ok);
+        if (ok && !name.isEmpty()) {
+            QSettings settings;
+            QJsonObject all = QJsonDocument::fromJson(settings.value("profiles").toByteArray()).object();
+            all.remove(name);
+            settings.setValue("profiles", QJsonDocument(all).toJson(QJsonDocument::Compact));
+            profilesFill();
+        }
+    } else if (!what.isEmpty()) {
+        useProfile(what);
+    }
+}
+
 void Lightbox::recent(int by)
 {
     const int to = qBound(-1, m_recentAt + by, m_recent.size() - 1);
@@ -953,6 +1125,8 @@ void Lightbox::recent(int by)
     if (to >= 0)
         used(m_recent[to].first);
     std::copy(m_crop, m_crop + 4, look.crop);
+    look.quarter = m_quarter;
+    look.angle = m_angle;
     look.heal = m_heal;
     look.spotlights = m_spots;
     slidersTo(look);
@@ -1124,8 +1298,9 @@ QRectF Lightbox::spotRect(const Look::Spotlight &s) const
     const QRect at = photoRect();
     const double x0 = m_cropping ? 0 : m_crop[0], y0 = m_cropping ? 0 : m_crop[1];
     const double wide = m_cropping ? 1 : qMax(1e-6, m_crop[2] - m_crop[0]), tall = m_cropping ? 1 : qMax(1e-6, m_crop[3] - m_crop[1]);
-    const double side = s.size / wide * at.width();
-    const QPointF middle(at.left() + (s.x - x0) / wide * at.width(), at.top() + (s.y - y0) / tall * at.height());
+    const double side = s.size * turnedScale() / wide * at.width();
+    const QPointF place = turnedOf(s.x, s.y);
+    const QPointF middle(at.left() + (place.x() - x0) / wide * at.width(), at.top() + (place.y() - y0) / tall * at.height());
     return QRectF(middle - QPointF(side / 2, side / 2), QSizeF(side, side));
 }
 
@@ -1154,6 +1329,64 @@ void Lightbox::pickSpot(int at)
     }
     arrange();
     update();
+}
+
+QSizeF Lightbox::uprightSize() const
+{
+    if (!m_small || m_small->srgb[0].isNull())
+        return QSizeF(3, 2);
+    const bool side = m_small->frame.turn == 90 || m_small->frame.turn == 270;
+    const double w = m_small->srgb[0].w, h = m_small->srgb[0].h;
+    return side ? QSizeF(h, w) : QSizeF(w, h);
+}
+
+QPointF Lightbox::turnedOf(double ux, double uy) const
+{
+    Look l;
+    l.quarter = m_quarter;
+    l.angle = m_angle;
+    return l.toTurned(QPointF(ux, uy), uprightSize().width(), uprightSize().height());
+}
+
+QPointF Lightbox::uprightOf(QPointF turned) const
+{
+    Look l;
+    l.quarter = m_quarter;
+    l.angle = m_angle;
+    return l.fromTurned(turned, uprightSize().width(), uprightSize().height());
+}
+
+double Lightbox::turnedScale() const
+{
+    Look l;
+    l.quarter = m_quarter;
+    l.angle = m_angle;
+    return l.turnedScale(uprightSize().width(), uprightSize().height());
+}
+
+void Lightbox::turnBy(int quarters)
+{
+    m_quarter = ((m_quarter + quarters) % 4 + 4) % 4;
+    // (the crop was of the picture as it lay: turned, it is turned with it)
+    double c[4];
+    std::copy(m_crop, m_crop + 4, c);
+    for (int k = 0; k < (quarters % 4 + 4) % 4; ++k) {
+        const double turned[4] = {1 - c[3], c[0], 1 - c[1], c[2]};
+        std::copy(turned, turned + 4, c);
+    }
+    std::copy(c, c + 4, m_crop);
+    lookChanged();
+}
+
+bool Lightbox::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonDblClick) {
+        if (auto *slider = qobject_cast<QSlider *>(watched)) {
+            slider->setValue(0);        // a double click on a slider: back to nought
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void Lightbox::mixBand(int band)
@@ -1337,10 +1570,13 @@ void Lightbox::makeBefore()
     const bool asShot = m_beforeOn && m_beforeAsShot;
     const bool match = !asShot && (m_beforeOn || m_matchLight);
     Look look;
-    if (!asShot)
+    if (!asShot) {
         std::copy(m_crop, m_crop + 4, look.crop);
+        look.quarter = m_quarter;
+        look.angle = m_angle;
+    }
     const double editLight = match ? meanLight(m_adjusted) : 0;
-    const QString key = file + QStringLiteral("\n%1 %2 %3 %4 %5 %6").arg(look.crop[0]).arg(look.crop[1]).arg(look.crop[2]).arg(look.crop[3]).arg(match).arg(editLight, 0, 'g', 4);
+    const QString key = file + QStringLiteral("\n%1 %2 %3 %4 %5 %6 %7 %8").arg(look.crop[0]).arg(look.crop[1]).arg(look.crop[2]).arg(look.crop[3]).arg(match).arg(editLight, 0, 'g', 4).arg(look.quarter).arg(look.angle);
     if (key == m_beforeOf)
         return;
     if (m_beforeBusy) {
@@ -1674,6 +1910,10 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
         break;
     case Qt::Key_Shift: update(); break;        // (the healed spots are ringed while it is held)
     case Qt::Key_L: clipping(!m_clipping); break;
+    case Qt::Key_T:         // the thirds over the photo
+        m_thirds = !m_thirds;
+        update();
+        break;
     case Qt::Key_H:         // the guide down the left: put away, or out again (and kept so)
         QSettings().setValue("show_guide", !QSettings().value("show_guide", true).toBool());
         arrange();
@@ -1727,12 +1967,14 @@ void Lightbox::healAt(const QPoint &at, double radius)
     // (in the whole, uncropped picture: what is shown may be a part of it)
     const bool part = !m_cropping;
     const double across = part ? m_crop[2] - m_crop[0] : 1.0;
-    const double x = part ? m_crop[0] + share.x() * across : share.x(), y = part ? m_crop[1] + share.y() * (m_crop[3] - m_crop[1]) : share.y();
+    const double tx = part ? m_crop[0] + share.x() * across : share.x(), ty = part ? m_crop[1] + share.y() * (m_crop[3] - m_crop[1]) : share.y();
     const QRect photo = photoRect();
     const QPointF plain((at.x() - photo.left() + 0.5) / qMax(1, photo.width()), (at.y() - photo.top() + 0.5) / qMax(1, photo.height()));
     const bool underGlass = qAbs(plain.x() - share.x()) > 1e-9 || qAbs(plain.y() - share.y()) > 1e-9;
-    const double r = radius >= 3 ? radius * shareOfADot(photo, underGlass, devicePixelRatioF() / m_zoom, m_whole.width()) * across : 0.005;
-    m_heal.push_back(Look::Spot{x, y, qBound(0.0008, r, 0.25)});
+    const double r = radius >= 3 ? radius * shareOfADot(photo, underGlass, devicePixelRatioF() / m_zoom, m_whole.width()) * across : 0.005 * turnedScale();
+    // (kept where it is in the upright picture, before any turn or level: the healing is done there)
+    const QPointF up = uprightOf(QPointF(tx, ty));
+    m_heal.push_back(Look::Spot{up.x(), up.y(), qBound(0.0008, r / turnedScale(), 0.25)});
     lookChanged();
 }
 
@@ -1748,8 +1990,10 @@ bool Lightbox::unhealAt(const QPoint &at)
     const QRect photo = photoRect();
     const double tall = photo.width() > 0 ? double(photo.height()) / photo.width() * (part ? (m_crop[2] - m_crop[0]) / (m_crop[3] - m_crop[1]) : 1.0) : 0.67;
     for (size_t i = m_heal.size(); i-- > 0;) {      // (the latest first: it is the one on top)
-        const double dx = m_heal[i].x - x, dy = (m_heal[i].y - y) * tall;
-        if (dx * dx + dy * dy <= m_heal[i].r * m_heal[i].r * 1.5) {
+        const QPointF there = turnedOf(m_heal[i].x, m_heal[i].y);
+        const double r = m_heal[i].r * turnedScale();
+        const double dx = there.x() - x, dy = (there.y() - y) * tall;
+        if (dx * dx + dy * dy <= r * r * 1.5) {
             m_heal.erase(m_heal.begin() + long(i));
             m_toaster->show(tr("The revived spot is taken off"), "info");
             lookChanged();
@@ -1824,6 +2068,7 @@ void Lightbox::crop(bool on)
     m_cropping = on && m_panel->isVisible();
     m_cropButton->setChecked(m_cropping);
     m_cropShape->setVisible(m_cropping);
+    m_levelRow->setVisible(m_cropping);
     m_cropDrag = NoDrag;
     setCursor(m_cropping ? Qt::CrossCursor : m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
     arrange();
@@ -2227,12 +2472,12 @@ void Lightbox::arrange()
     const int mid = (16 + infoY) / 2;
     m_prev->setGeometry(12, mid - 40, 46, 80);
     m_next->setGeometry(w - 58, mid - 40, 46, 80);
-    // (the meter is the first thing to go where the window is too short for the whole panel)
+    // (the meter is the first thing to go where the window is too short for the whole panel; then it scrolls)
     m_histogram->setVisible(true);
     const int tall = qMax(100, infoY - 80);
-    if (m_panel->sizeHint().height() > tall)
+    if (m_panelInner->sizeHint().height() > tall)
         m_histogram->setVisible(false);
-    m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panel->sizeHint().height(), tall));
+    m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panelInner->sizeHint().height() + 2, tall));
     // the guide: while adjusting, in a window wide enough to give it room
     m_compareBox->setVisible(m_panel->isVisible() && m_spotAt >= 0);       // (the spotlight's sliders, when a face is picked)
     if (m_compareBox->isVisible()) {
@@ -2417,6 +2662,12 @@ void Lightbox::paintEvent(QPaintEvent *)
         p.setPen(QPen(QColor(scheme().accent), 2));
         p.setBrush(Qt::NoBrush);
         p.drawRect(kept.adjusted(0, 0, -1, -1));
+        // (the thirds, over what is kept)
+        p.setPen(QPen(QColor(255, 255, 255, 110), 1));
+        for (int k = 1; k <= 2; ++k) {
+            p.drawLine(QPointF(kept.left() + kept.width() * k / 3.0, kept.top()), QPointF(kept.left() + kept.width() * k / 3.0, kept.bottom()));
+            p.drawLine(QPointF(kept.left(), kept.top() + kept.height() * k / 3.0), QPointF(kept.right(), kept.top() + kept.height() * k / 3.0));
+        }
         // (what can be pulled: the corners and the middles of the sides)
         p.setBrush(QColor(scheme().accent));
         p.setPen(QPen(QColor(scheme().ground), 1));
@@ -2485,6 +2736,19 @@ void Lightbox::paintEvent(QPaintEvent *)
             drawGlass(there, beforeAt, m_wholeBefore, wholeBefore, m_fittedBefore, wholeBefore ? tr("before") : tr("reading the whole picture..."));
         }
     }
+    // The thirds over the photo (T), while adjusting
+    if (m_thirds && m_panel->isVisible() && showsAdjusted() && !video && !m_cropping) {
+        p.save();
+        p.setPen(QPen(QColor(0, 0, 0, 90), 3));
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int k = 1; k <= 2; ++k) {
+                p.drawLine(QPointF(at.left() + at.width() * k / 3.0, at.top()), QPointF(at.left() + at.width() * k / 3.0, at.bottom()));
+                p.drawLine(QPointF(at.left(), at.top() + at.height() * k / 3.0), QPointF(at.right(), at.top() + at.height() * k / 3.0));
+            }
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1));
+        }
+        p.restore();
+    }
     // Spotlights: the face under the pointer ringed thinly, the one picked more; while the glass is not out.
     if (m_panel->isVisible() && showsAdjusted() && !video && !m_cropping && !m_beforeOn && !m_loupe) {
         const int under = spotUnder(m_pointer);
@@ -2516,16 +2780,17 @@ void Lightbox::paintEvent(QPaintEvent *)
         const double each = devicePixelRatioF() / m_zoom;      // (of the whole picture's dots to one of the lightbox's)
         const QPointF glassShare((glassAt.x() - at.left() + 0.5) / at.width(), (glassAt.y() - at.top() + 0.5) / at.height());
         for (const Look::Spot &spot : m_heal) {
-            const QPointF share((spot.x - x0) / wide, (spot.y - y0) / tall);
+            const QPointF place = turnedOf(spot.x, spot.y);
+            const QPointF share((place.x() - x0) / wide, (place.y() - y0) / tall);
             QPointF c(at.left() + share.x() * at.width(), at.top() + share.y() * at.height());
-            double r = qMax(3.0, spot.r / wide * at.width());
+            double r = qMax(3.0, spot.r * turnedScale() / wide * at.width());
             if (glassOut) {
                 const QPointF inGlass(glassAt.x() + (share.x() - glassShare.x()) * m_whole.width() / each,
                                       glassAt.y() + (share.y() - glassShare.y()) * m_whole.height() / each);
                 const QPointF off = inGlass - QPointF(glassAt);
                 if (off.x() * off.x() + off.y() * off.y() <= double(glassR) * glassR) {
                     c = inGlass;
-                    r = qMax(3.0, spot.r / wide * m_whole.width() / each);
+                    r = qMax(3.0, spot.r * turnedScale() / wide * m_whole.width() / each);
                 } else if (std::hypot(c.x() - glassAt.x(), c.y() - glassAt.y()) <= glassR) {
                     continue;       // (hidden by the glass, but not among what it shows: not drawn over it)
                 }
