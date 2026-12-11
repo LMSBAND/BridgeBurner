@@ -68,6 +68,16 @@ struct Look {
         double x = 0, y = 0, r = 0;
     };
     std::vector<Spot> heal;
+    // Spotlights: a face found in the photo, with its own light and detail, and its eyes' (each
+    // -1 to 1). Where it is: the middle of the face's square in the upright, uncropped picture,
+    // and the square's side as a share of that picture's width. Only those that ask for
+    // something are kept.
+    struct Spotlight {
+        double x = 0, y = 0, size = 0;
+        double light = 0, detail = 0, eyeLight = 0, eyeDetail = 0;
+        bool asks() const { return light != 0 || detail != 0 || eyeLight != 0 || eyeDetail != 0; }
+    };
+    std::vector<Spotlight> spotlights;
     bool isCropped() const { return crop[0] > 0 || crop[1] > 0 || crop[2] < 1 || crop[3] < 1; }
 
     bool isPlain() const;                               // nothing is asked for

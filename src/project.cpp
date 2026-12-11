@@ -387,8 +387,8 @@ QString Project::quickJpg(const QString &filepath, QString *error, const Cleaned
 {
     const Glass glass = held2 ? *held2 : Glass();
     const QString out = as.isEmpty() ? quickJpgPath(filepath) : as, stem = out.left(out.size() - 4);
-    if (!isRawExt(extOf(filepath)))
-        return exportFullJpeg(filepath, out, error) ? out : QString();
+    if (!isRawExt(extOf(filepath)) && look(filepath).isPlain() && glass.wide <= 0)
+        return exportFullJpeg(filepath, out, error) ? out : QString();       // (nothing done to it here: as it is)
 
     const Look how = look(filepath);
     CleanedLight read;

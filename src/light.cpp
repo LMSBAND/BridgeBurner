@@ -3,6 +3,7 @@
 #include "sharpen.h"
 
 #include <QJsonArray>
+#include <QPointF>
 #include <QSettings>
 #include <QTransform>
 
@@ -35,7 +36,8 @@ bool Look::isMixed() const
 bool Look::isPlain() const
 {
     return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
-           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && heal.empty() && !isMixed();
+           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && heal.empty() && !isMixed()
+           && std::none_of(spotlights.begin(), spotlights.end(), [](const Spotlight &s) { return s.asks(); });
 }
 
 QJsonObject Look::toJson() const
@@ -67,6 +69,13 @@ QJsonObject Look::toJson() const
         }
         j["mix"] = bands;
     }
+    QJsonArray lit;
+    for (const Spotlight &s : spotlights) {
+        if (s.asks())
+            lit.append(QJsonArray{s.x, s.y, s.size, s.light, s.detail, s.eyeLight, s.eyeDetail});
+    }
+    if (!lit.isEmpty())
+        j["spotlights"] = lit;
     if (!heal.empty()) {
         QJsonArray spots;
         for (const Spot &s : heal)
@@ -97,6 +106,20 @@ Look Look::fromJson(const QJsonObject &j)
         const QJsonArray a = bands.value(bandName(i)).toArray();
         for (int k = 0; k < a.size() && k < 4 && a.size() >= 3; ++k)
             l.mix[i][k] = qBound(-1.0, a[k].toDouble(), 1.0);
+    }
+    for (const QJsonValue &v : j.value("spotlights").toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() == 7 && l.spotlights.size() < 50) {
+            Spotlight s;
+            s.x = qBound(0.0, a[0].toDouble(), 1.0);
+            s.y = qBound(0.0, a[1].toDouble(), 1.0);
+            s.size = qBound(0.005, a[2].toDouble(), 1.0);
+            s.light = qBound(-1.0, a[3].toDouble(), 1.0);
+            s.detail = qBound(-1.0, a[4].toDouble(), 1.0);
+            s.eyeLight = qBound(-1.0, a[5].toDouble(), 1.0);
+            s.eyeDetail = qBound(-1.0, a[6].toDouble(), 1.0);
+            l.spotlights.push_back(s);
+        }
     }
     for (const QJsonValue &v : j.value("heal").toArray()) {
         const QJsonArray a = v.toArray();
@@ -265,12 +288,15 @@ double baseGain(const Grid srgb[3], Brightness mode, const QImage &cameras)
         return 1.0;
     const size_t step = std::max<size_t>(1, srgb[0].v.size() / 400000);       // a sample of the picture is enough
     if (mode == Brightness::Camera && !cameras.isNull()) {
-        // The middle of the camera's own picture, as light (its JPEG's curve undone), against the middle of this one.
+        // The middle of the camera's own picture, as light, against the middle of this one. Its curve is
+        // undone as the one this picture is shown through (developed()'s, LibRaw's), not as sRGB's: undone
+        // as sRGB's, the two came out matched in light but this one, shown through the other curve, a
+        // tenth darker in the middle than the camera's.
         const QImage small = cameras.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
         std::vector<float> theirs, ours;
         const auto light = [](int v) {
             const float c = float(v) / 255.0f;
-            return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            return c < 0.081f ? c / 4.5f : std::pow((c + 0.099f) / 1.099f, 1.0f / 0.45f);
         };
         for (int y = 0; y < small.height(); ++y) {
             const uchar *line = small.constScanLine(y);
@@ -323,6 +349,126 @@ Grid density(const Grid &x, int radius, double floor, Grid *keyed)
 // A spot healed: of the pieces of the picture near it, the one whose surroundings look most
 // like the spot's own surroundings (a ring round it; how light the two are on the whole is not
 // held against it) is laid over the spot, brought to the ring's own level, with a soft edge.
+// The spotlights: in each face, and in each of its eyes, the light raised or lowered, and the
+// detail drawn out (each place pulled away from the mean of those about it) or, turned down,
+// softened toward it. With a soft edge, so nothing shows where it stops.
+static void spotlightPass(Grid rgb[3], int turn, const std::vector<Look::Spotlight> &lights)
+{
+    const int w = rgb[0].w, h = rgb[0].h;
+    const bool onSide = turn == 90 || turn == 270;
+    // (from the upright picture to the grid as the sensor has it: a place, and a way across and down)
+    const auto place = [&](double ux, double uy) {
+        return turn == 90 ? QPointF(uy * w, (1 - ux) * h) : turn == 270 ? QPointF((1 - uy) * w, ux * h) : turn == 180 ? QPointF((1 - ux) * w, (1 - uy) * h) : QPointF(ux * w, uy * h);
+    };
+    const auto way = [&](double dx, double dy) {      // (in dots of the upright picture)
+        return turn == 90 ? QPointF(dy, -dx) : turn == 270 ? QPointF(-dy, dx) : turn == 180 ? QPointF(-dx, -dy) : QPointF(dx, dy);
+    };
+    for (const Look::Spotlight &lit : lights) {
+        if (!lit.asks())
+            continue;
+        const double side = lit.size * (onSide ? h : w);        // (the face's square, in dots)
+        const QPointF middle = place(lit.x, lit.y);
+        struct Region {
+            QPointF at;
+            double rx, ry, gain, detail;
+        };
+        std::vector<Region> regions;
+        const QPointF faceR = onSide ? QPointF(0.8 * side, 0.62 * side) : QPointF(0.62 * side, 0.8 * side);
+        if (lit.light != 0 || lit.detail != 0)
+            regions.push_back({middle, faceR.x(), faceR.y(), std::exp2(0.8 * lit.light), 1.5 * lit.detail});
+        if (lit.eyeLight != 0 || lit.eyeDetail != 0) {
+            for (const double across : {-0.17, 0.17}) {
+                const QPointF eye = middle + way(across * side, -0.12 * side);
+                regions.push_back({eye, 0.08 * side, 0.06 * side, std::exp2(0.5 * lit.eyeLight), 2.0 * lit.eyeDetail});
+            }
+        }
+        for (const Region &r : regions) {
+            const double reach = r.rx < 0.2 * side ? 2.2 : 1.35;      // (the soft edge: from the region out to this many times it; an eye's is long, so no disc shows)
+            const int x0 = std::max(0, int(r.at.x() - reach * r.rx)), x1 = std::min(w - 1, int(r.at.x() + reach * r.rx) + 1);
+            const int y0 = std::max(0, int(r.at.y() - reach * r.ry)), y1 = std::min(h - 1, int(r.at.y() + reach * r.ry) + 1);
+            if (x1 <= x0 || y1 <= y0)
+                continue;
+            const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+            const int blur = std::max(1, int(std::lround(side / 70)));
+            // The detail is of the light only (each place's light pulled away from the mean of that about
+            // it, every colour by the same share): drawn out per colour, the noise in each became speckle.
+            std::vector<float> light(size_t(bw) * bh), across(size_t(bw) * bh), about(size_t(bw) * bh);
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x)
+                    light[size_t(y) * bw + x] = 0.2126f * rgb[0].at(y0 + y, x0 + x) + 0.7152f * rgb[1].at(y0 + y, x0 + x) + 0.0722f * rgb[2].at(y0 + y, x0 + x);
+            }
+            if (r.detail != 0) {
+                for (int y = 0; y < bh; ++y) {
+                    double sum = 0;
+                    int n = 0;
+                    for (int x = -blur; x < bw + blur; ++x) {
+                        const int in = x + blur;
+                        if (in < bw) {
+                            sum += light[size_t(y) * bw + in];
+                            ++n;
+                        }
+                        if (x - blur - 1 >= 0) {
+                            sum -= light[size_t(y) * bw + x - blur - 1];
+                            --n;
+                        }
+                        if (x >= 0 && x < bw)
+                            across[size_t(y) * bw + x] = float(sum / std::max(1, n));
+                    }
+                }
+                for (int x = 0; x < bw; ++x) {
+                    double sum = 0;
+                    int n = 0;
+                    for (int y = -blur; y < bh + blur; ++y) {
+                        const int in = y + blur;
+                        if (in < bh) {
+                            sum += across[size_t(in) * bw + x];
+                            ++n;
+                        }
+                        if (y - blur - 1 >= 0) {
+                            sum -= across[size_t(y - blur - 1) * bw + x];
+                            --n;
+                        }
+                        if (y >= 0 && y < bh)
+                            about[size_t(y) * bw + x] = float(sum / std::max(1, n));
+                    }
+                }
+            }
+            // (what is only grain is left alone: a place is drawn out by as much as it stands off from
+            // what is about it beyond what most places in the region do, which is the grain's size)
+            float grain = 0;
+            if (r.detail > 0) {
+                std::vector<float> off;
+                off.reserve(light.size());
+                for (size_t i = 0; i < light.size(); ++i)
+                    off.push_back(std::fabs(light[i] - about[i]) / std::max(light[i], 1e-5f));
+                std::nth_element(off.begin(), off.begin() + off.size() / 2, off.end());
+                grain = 1.5f * off[off.size() / 2];
+            }
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    const double dx = (x0 + x - r.at.x()) / r.rx, dy = (y0 + y - r.at.y()) / r.ry;
+                    const double d = std::sqrt(dx * dx + dy * dy);
+                    if (d >= reach)
+                        continue;
+                    double t = d <= 1 ? 1.0 : (reach - d) / (reach - 1);
+                    t = t * t * (3 - 2 * t);
+                    const size_t i = size_t(y) * bw + x;
+                    double by = r.gain;
+                    if (r.detail != 0 && light[i] > 1e-5f) {
+                        double off = (light[i] - about[i]) / light[i];
+                        if (r.detail > 0)
+                            off = off > 0 ? std::max(0.0, off - grain) : std::min(0.0, off + grain);
+                        by *= std::max(0.0, 1.0 + r.detail * off);
+                    }
+                    const double k = 1 + t * (by - 1);
+                    for (int c = 0; c < 3; ++c)
+                        rgb[c].at(y0 + y, x0 + x) = float(rgb[c].at(y0 + y, x0 + x) * k);
+                }
+            }
+        }
+    }
+}
+
 static void healSpots(Grid rgb[3], int turn, const std::vector<Look::Spot> &spots)
 {
     const int w = rgb[0].w, h = rgb[0].h;
@@ -398,10 +544,14 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
     // (the spots healed first, in a copy: everything after works on the mended light)
     Grid mended[3];
     const Grid *light3 = srgb;
-    if (!look.heal.empty()) {
+    const bool lit = std::any_of(look.spotlights.begin(), look.spotlights.end(), [](const Look::Spotlight &s) { return s.asks(); });
+    if (!look.heal.empty() || lit) {
         for (int c = 0; c < 3; ++c)
             mended[c] = srgb[c];
-        healSpots(mended, frame.turn, look.heal);
+        if (!look.heal.empty())
+            healSpots(mended, frame.turn, look.heal);
+        if (lit)
+            spotlightPass(mended, frame.turn, look.spotlights);     // (after the healing: what was healed is lit as the rest is)
         light3 = mended;
     }
     const int w = light3[0].w, h = light3[0].h;

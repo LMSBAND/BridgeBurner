@@ -5,16 +5,19 @@
 #include "images.h"
 #include "raw.h"
 #include "surface.h"
+#include "faces.h"
 #include "widgets.h"
 
 #include <QCoreApplication>
 #include <cmath>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDateTime>
 #include <QDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -119,6 +122,17 @@ const int kPanelWidth = 300;
 // A RAW file as it is, small enough to develop again as a slider moves. Null if it cannot be read.
 std::shared_ptr<SmallRaw> readSmall(const QString &file, Brightness mode)
 {
+    if (!isRawExt(extOf(file))) {       // a JPEG (or another picture): its light, small, as it was
+        const CleanedLight light = pictureLight(file, 1400);
+        if (light.isNull())
+            return nullptr;
+        auto small = std::make_shared<SmallRaw>();
+        for (int c = 0; c < 3; ++c)
+            small->srgb[c] = light.srgb[c];
+        small->frame = light.frame;
+        small->gain = 1;
+        return small;
+    }
     RawFile raw(file);
     Grid half[3];
     if (!raw.isOpen() || !raw.linear(nullptr, half, true))
@@ -154,6 +168,82 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_next = button(QString::fromUtf8("\xE2\x86\x92"), "arrow");
     for (QPushButton *b : {m_close, m_prev, m_next})
         b->setParent(this);
+    // Side by side, and whether the photo as it was is made as bright as the edit: at the top of the left.
+    m_compareBox = new QWidget(this);
+    m_compareBox->setObjectName("compareBox");
+    m_compareBox->setAttribute(Qt::WA_StyledBackground);
+    m_compareBox->setStyleSheet("#compareBox { background: rgba(20, 20, 30, 220); border: 1px solid #404050; border-radius: 6px; } QCheckBox { color: #E0E0E0; }");
+    {
+        auto *column = new QVBoxLayout(m_compareBox);
+        column->setContentsMargins(8, 0, 8, 8);
+        column->setSpacing(6);
+
+    }
+    {
+        m_spotBox = new QWidget;
+        m_spotBox->setObjectName("spotBox");
+        auto *spot = new QVBoxLayout(m_spotBox);
+        spot->setContentsMargins(0, 8, 0, 0);
+        spot->setSpacing(2);
+        m_spotName = new QLabel;
+        m_spotName->setObjectName("spotName");
+        m_spotName->setStyleSheet("color: " + scheme().accent + "; font-weight: bold;");
+        spot->addWidget(m_spotName);
+        const char *const names[4] = {QT_TR_NOOP("Light"), QT_TR_NOOP("Detail"), QT_TR_NOOP("Eye light"), QT_TR_NOOP("Eye detail")};
+        for (int k = 0; k < 4; ++k) {
+            auto *line = new QHBoxLayout;
+            line->setSpacing(6);
+            QLabel *name = new QLabel(tr(names[k]));
+            name->setStyleSheet("color: #E0E0E0;");
+            name->setFixedWidth(84);
+            line->addWidget(name);
+            m_spotSliders[k] = new QSlider(Qt::Horizontal);
+            m_spotSliders[k]->setObjectName(QStringLiteral("spot%1").arg(k));
+            m_spotSliders[k]->setRange(-100, 100);
+            m_spotSliders[k]->setFocusPolicy(Qt::NoFocus);
+            line->addWidget(m_spotSliders[k], 1);
+            m_spotValues[k] = new QLabel("0");
+            m_spotValues[k]->setStyleSheet("color: #E0E0E0;");
+            m_spotValues[k]->setFixedWidth(28);
+            m_spotValues[k]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            line->addWidget(m_spotValues[k]);
+            spot->addLayout(line);
+            connect(m_spotSliders[k], &QSlider::valueChanged, this, [this, k](int v) {
+                m_spotValues[k]->setText(QString::number(v));
+                if (m_spotAt < 0 || m_spotAt >= int(m_spots.size()))
+                    return;
+                double *to[4] = {&m_spots[size_t(m_spotAt)].light, &m_spots[size_t(m_spotAt)].detail, &m_spots[size_t(m_spotAt)].eyeLight, &m_spots[size_t(m_spotAt)].eyeDetail};
+                *to[k] = v / 100.0;
+                lookChanged();
+            });
+        }
+        QLabel *hint = new QLabel(tr("Click another face to pick it, or beside it to let go"));
+        hint->setWordWrap(true);
+        hint->setStyleSheet("color: #A0A0A0; font-size: 10px;");
+        spot->addWidget(hint);
+        m_compareBox->layout()->addWidget(m_spotBox);
+        m_spotBox->hide();
+    }
+    m_compareBox->hide();
+    m_guide = new QLabel(this);
+    m_guide->setObjectName("guide");
+    m_guide->setWordWrap(true);
+    m_guide->setTextFormat(Qt::RichText);
+    m_guide->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_guide->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_guide->setText(tr("<b>Magnify</b> (Z)<br>"
+                        "Click: hold the glass there<br>Click again: let it go<br>Wheel: closer, or back<br><br>"
+                        "<b>Revive</b> (dust and specks)<br>"
+                        "Right click: revive a spot<br>Shift + drag: draw round a larger one<br>"
+                        "Shift: show the revived spots<br>Shift + right click: take one off<br><br>"
+                        "<b>Spotlight</b>: click a face (with Magnify off) for its own light and detail, and its eyes'<br><br>"
+                        "<b>Undo</b> Ctrl+Z &nbsp; <b>Redo</b> Ctrl+Y<br><br>"
+                        "<b>Side by side</b> (S): before on the left; with the glass, both look at one place<br>"
+                        "<b>Before</b> (B): cropped, as bright<br><b>Shift+B</b>: as the camera had it<br><br>"
+                        "<b>Crop</b> (R) &nbsp; <b>Clip</b> (L) &nbsp; <b>Clean</b> (C)<br><br>"
+                        "<b>Quick JPG</b> (J): with the glass in it, if it is held<br><br>"
+                        "<b>H</b>: hide this (and again to show it)"));
+    m_guide->hide();
     m_facts = new QLabel(this);
     m_facts->setObjectName("facts");
     m_facts->setStyleSheet("color: #B0B0B0;");
@@ -216,12 +306,36 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         plain->setParent(this);
     m_histogram = new Histogram;
     column->addWidget(m_histogram);
+    // Each section folds away under its heading (a click on it), and is kept so: the panel has
+    // to fit a laptop's screen.
+    QVBoxLayout *rows = column;
+    const auto section = [&](int n, const QString &name) {
+        auto *heading = new QPushButton;
+        heading->setObjectName(QStringLiteral("heading%1").arg(n));
+        heading->setFocusPolicy(Qt::NoFocus);
+        heading->setCursor(Qt::PointingHandCursor);
+        m_headings[n] = heading;
+        column->addWidget(heading);
+        auto *body = new QWidget;
+        body->setObjectName(QStringLiteral("section%1").arg(n));
+        rows = new QVBoxLayout(body);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(2);
+        column->addWidget(body);
+        const auto show = [this, heading, body, name, n](bool open) {
+            body->setVisible(open);
+            heading->setText((open ? QStringLiteral("\u25BE ") : QStringLiteral("\u25B8 ")) + name);
+            QSettings().setValue(QStringLiteral("fold_%1").arg(n), !open);
+        };
+        show(!QSettings().value(QStringLiteral("fold_%1").arg(n), false).toBool());
+        connect(heading, &QPushButton::clicked, this, [this, body, show] {
+            show(!body->isVisible());
+            arrange();
+        });
+    };
     for (int i = 0; i < Sliders; ++i) {
-        if (i == 0 || i == kFirstOfColour) {
-            QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
-            m_headings[i == 0 ? 0 : 1] = heading;
-            column->addWidget(heading);
-        }
+        if (i == 0 || i == kFirstOfColour)
+            section(i == 0 ? 0 : 1, i == 0 ? tr("Light") : tr("Colour"));
         // (one line a slider: its name, the slider, its number. Two lines each did not fit a laptop's screen.)
         auto *line = new QHBoxLayout;
         line->setSpacing(8);
@@ -240,7 +354,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         m_values[i]->setFixedWidth(38);
         m_values[i]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         line->addWidget(m_values[i]);
-        column->addLayout(line);
+        rows->addLayout(line);
         connect(m_sliders[i], &QSlider::valueChanged, this, [this, i](int v) {
             m_values[i]->setText(i == 0 ? QString::number(v / 50.0, 'f', 2) : QString::number(v));
             lookChanged();
@@ -249,9 +363,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     }
     // The mixer: a band of colour picked from eight, and three sliders for it.
     {
-        QLabel *heading = new QLabel(tr("Mixer"));
-        heading->setObjectName("mixHeading");
-        column->addWidget(heading);
+        section(2, tr("Mixer"));
         auto *bands = new QHBoxLayout;
         bands->setSpacing(3);
         static const char *const shown[Look::Bands] = {"#e04848", "#ea8a32", "#e2d042", "#44b356", "#3fc3c3", "#4474e6", "#8d55d6", "#d653b4"};
@@ -267,7 +379,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
             bands->addWidget(m_mixBands[i], 1);
             connect(m_mixBands[i], &QPushButton::clicked, this, [this, i] { mixBand(i); });
         }
-        column->addLayout(bands);
+        rows->addLayout(bands);
         const char *const names[4] = {QT_TR_NOOP("Hue"), QT_TR_NOOP("Colour"), QT_TR_NOOP("Light"), QT_TR_NOOP("Contrast")};
         for (int k = 0; k < 4; ++k) {
             auto *line = new QHBoxLayout;
@@ -287,7 +399,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
             m_mixValues[k]->setFixedWidth(38);
             m_mixValues[k]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
             line->addWidget(m_mixValues[k]);
-            column->addLayout(line);
+            rows->addLayout(line);
             connect(m_mixSliders[k], &QSlider::valueChanged, this, [this, k](int v) {
                 m_mixValues[k]->setText(QString::number(v));
                 m_mix[m_mixBand][k] = v / 100.0;
@@ -305,11 +417,24 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_before->setCheckable(true);
     m_before->setFocusPolicy(Qt::NoFocus);
     m_before->setToolTip(tr("The photo as it was: not cleaned, nothing done to its light and colour. Again to come back."));
-    auto *pair = new QHBoxLayout;       // (side by side: the panel has to fit a small window too)
-    pair->setSpacing(6);
-    pair->addWidget(reset);
-    pair->addWidget(m_before);
-    column->addLayout(pair);
+    m_compareButton = button(tr("Side (S)"));
+    m_compareButton->setObjectName("compare");
+    m_compareButton->setCheckable(true);
+    m_compareButton->setFocusPolicy(Qt::NoFocus);
+    m_compareButton->setToolTip(tr("Side by side: the photo as it was on the left, the edit on the right"));
+    m_matchBox = new QCheckBox(tr("As bright"));
+    m_matchBox->setObjectName("matchLight");
+    m_matchBox->setFocusPolicy(Qt::NoFocus);
+    m_matchBox->setStyleSheet("QCheckBox { color: #E0E0E0; }");
+    m_matchBox->setToolTip(tr("Side by side, the photo as it was made as bright as the edit, so what is compared is the rest"));
+    m_matchLight = QSettings().value("compare_match", true).toBool();
+    m_matchBox->setChecked(m_matchLight);
+    auto *buttons = new QGridLayout;    // (three to a row: the panel has to fit a small window too)
+    buttons->setSpacing(6);
+    buttons->addWidget(reset, 0, 0);
+    buttons->addWidget(m_before, 0, 1);
+    buttons->addWidget(m_compareButton, 0, 2);
+    column->addLayout(buttons);
     connect(m_before, &QPushButton::clicked, this, [this](bool on) { before(on); });
     m_cropButton = button(tr("Crop (R)"));
     m_cropButton->setObjectName("crop");
@@ -336,11 +461,19 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_clip->setCheckable(true);
     m_clip->setFocusPolicy(Qt::NoFocus);
     m_clip->setToolTip(tr("Paints what is clipped over the photo: red where a colour is full, blue where nothing is left."));
-    auto *tools = new QHBoxLayout;
-    tools->setSpacing(6);
-    tools->addWidget(m_cropButton);
-    tools->addWidget(m_clip);
-    column->addLayout(tools);
+    buttons->addWidget(m_cropButton, 1, 0);
+    buttons->addWidget(m_clip, 1, 1);
+    buttons->addWidget(m_matchBox, 1, 2);
+    // (the theme's padding is for buttons with room: three to a row it ate their names)
+    for (QPushButton *b : {reset, m_before, m_compareButton, m_cropButton, m_clip})
+        b->setStyleSheet("QPushButton { padding: 4px 2px; min-width: 0; }");
+    m_matchBox->setStyleSheet("QCheckBox { color: #E0E0E0; font-size: 11px; spacing: 4px; }");
+    connect(m_compareButton, &QPushButton::clicked, this, [this](bool on) { compare(on); });
+    connect(m_matchBox, &QCheckBox::toggled, this, [this](bool on) {
+        m_matchLight = on;
+        QSettings().setValue("compare_match", on);
+        makeBefore();
+    });
     column->addWidget(m_cropShape);
     connect(m_clip, &QPushButton::clicked, this, [this](bool on) { clipping(on); });
     // The settings last made on other photos, to step back through: each is put on this one's sliders.
@@ -525,8 +658,10 @@ void Lightbox::showCurrent()
     m_darktable->setVisible(photo && editors);
     m_quick->setVisible(photo && !f.isExport);
     const bool raw = f.type == FileType::Raw && !f.isExport;
-    m_adjust->setVisible(raw);
-    m_panel->setVisible(raw && m_adjust->isChecked());
+    const bool adjustable = (raw || f.type == FileType::Image) && !f.isExport;     // (a JPEG too: the sliders, not the cleaning)
+    m_adjust->setVisible(adjustable);
+    m_panel->setVisible(adjustable && m_adjust->isChecked());
+    m_cleanButton->setVisible(raw);
     m_play->setVisible(video);
     m_magnify->setVisible(photo && !video);
     m_cull->setVisible(!f.isExport);       // exports are not culled
@@ -566,6 +701,13 @@ void Lightbox::showCurrent()
         m_whole = QImage();     // (the last photo's: the glass shows this one's, soft, until its own is here)
         m_wholeOf.clear();
     }
+    m_wholeBefore = QImage();
+    m_wholeBeforeOf.clear();
+    m_found.clear();
+    m_foundOf.clear();
+    pickSpot(-1);
+    m_fittedBefore = QPixmap();
+    m_fittedBeforeOf.clear();
     m_cropping = false;
     m_cropButton->setChecked(false);
     m_cropShape->hide();
@@ -667,7 +809,7 @@ void Lightbox::quickJpg()
     auto error = std::make_shared<QString>();
     // The magnifying glass, if it is held on the picture: it goes into the export as it is on the screen.
     Project::Glass glass;
-    if (m_loupe && m_pinned && raw && showsAdjusted()) {
+    if (m_loupe && m_pinned && (raw || f.type == FileType::Image) && showsAdjusted()) {
         const QRect photo = photoRect();
         const int r = qBound(90, qMin(width(), height()) / 5, 220);
         glass.x = m_pinAt.x();
@@ -718,9 +860,9 @@ void Lightbox::adjust(bool on)
     if (m_files.isEmpty())
         return;
     const FileInfo &f = m_files[m_index];
-    const bool raw = f.type == FileType::Raw && !f.isExport;
-    m_adjust->setChecked(on && raw);
-    m_panel->setVisible(on && raw);
+    const bool adjustable = (f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport;
+    m_adjust->setChecked(on && adjustable);
+    m_panel->setVisible(on && adjustable);
     surfaceOn(m_panel->isVisible());
     if (!m_panel->isVisible())
         keepLook();
@@ -744,6 +886,7 @@ Look Lightbox::slidersLook() const
         *to[i] = m_sliders[i]->value() / (i == 0 ? 50.0 : 100.0);      // exposure: two stops either way
     std::copy(m_crop, m_crop + 4, l.crop);
     l.heal = m_heal;
+    l.spotlights = m_spots;
     for (int i = 0; i < Look::Bands; ++i)
         std::copy(m_mix[i], m_mix[i] + 4, l.mix[i]);
     return l;
@@ -753,6 +896,8 @@ void Lightbox::slidersTo(const Look &l)
 {
     std::copy(l.crop, l.crop + 4, m_crop);
     m_heal = l.heal;
+    m_spots = l.spotlights;
+    mergeSpots();
     for (int i = 0; i < Look::Bands; ++i)
         std::copy(l.mix[i], l.mix[i] + 4, m_mix[i]);
     mixBand(m_mixBand);
@@ -809,6 +954,7 @@ void Lightbox::recent(int by)
         used(m_recent[to].first);
     std::copy(m_crop, m_crop + 4, look.crop);
     look.heal = m_heal;
+    look.spotlights = m_spots;
     slidersTo(look);
     recentState();
     lookChanged();
@@ -917,6 +1063,97 @@ void Lightbox::setSurface(Surface *surface)
             surfaceShow();
         }
     });
+}
+
+// ---- spotlights -----------------------------------------------------------------------------
+
+void Lightbox::findFaces()
+{
+    if (!m_small || m_foundOf == m_smallOf)
+        return;
+    m_foundOf = m_smallOf;
+    m_found.clear();
+    // (how light each place is, as the sensor has the picture: the face finder turns it upright itself)
+    const Grid *rgb = m_small->srgb;
+    Grid light(rgb[0].w, rgb[0].h);
+    for (size_t i = 0; i < light.v.size(); ++i)
+        light.v[i] = 0.2126f * rgb[0].v[i] + 0.7152f * rgb[1].v[i] + 0.0722f * rgb[2].v[i];
+    const int turn = m_small->frame.turn, w = light.w, h = light.h;
+    for (const Face &face : facesIn(light, turn, 0.0f)) {
+        // its square's middle, as a share of the upright picture
+        const double cx = face.x + face.size / 2, cy = face.y + face.size / 2;
+        Look::Spotlight s;
+        s.x = turn == 90 ? 1 - cy / h : turn == 270 ? cy / h : turn == 180 ? 1 - cx / w : cx / w;
+        s.y = turn == 90 ? cx / w : turn == 270 ? 1 - cx / w : turn == 180 ? 1 - cy / h : cy / h;
+        s.size = face.size / double(turn == 90 || turn == 270 ? h : w);
+        m_found.push_back(s);
+    }
+    mergeSpots();
+    update();
+}
+
+void Lightbox::setFoundFaces(const std::vector<Look::Spotlight> &found)
+{
+    m_found = found;
+    m_foundOf = m_smallOf;
+    mergeSpots();
+}
+
+// What the Look has, and beside it every face found that it does not have yet.
+void Lightbox::mergeSpots()
+{
+    std::vector<Look::Spotlight> kept;
+    for (const Look::Spotlight &s : m_spots) {
+        if (s.asks())
+            kept.push_back(s);
+    }
+    for (const Look::Spotlight &f : m_found) {
+        const bool there = std::any_of(kept.begin(), kept.end(), [&](const Look::Spotlight &s) {
+            return std::hypot(s.x - f.x, s.y - f.y) < 0.5 * std::max(s.size, f.size);
+        });
+        if (!there)
+            kept.push_back(f);
+    }
+    m_spots = kept;
+    if (m_spotAt >= int(m_spots.size()))
+        pickSpot(-1);
+}
+
+QRectF Lightbox::spotRect(const Look::Spotlight &s) const
+{
+    const QRect at = photoRect();
+    const double x0 = m_cropping ? 0 : m_crop[0], y0 = m_cropping ? 0 : m_crop[1];
+    const double wide = m_cropping ? 1 : qMax(1e-6, m_crop[2] - m_crop[0]), tall = m_cropping ? 1 : qMax(1e-6, m_crop[3] - m_crop[1]);
+    const double side = s.size / wide * at.width();
+    const QPointF middle(at.left() + (s.x - x0) / wide * at.width(), at.top() + (s.y - y0) / tall * at.height());
+    return QRectF(middle - QPointF(side / 2, side / 2), QSizeF(side, side));
+}
+
+int Lightbox::spotUnder(const QPoint &at) const
+{
+    for (int i = 0; i < int(m_spots.size()); ++i) {
+        if (spotRect(m_spots[size_t(i)]).contains(at))
+            return i;
+    }
+    return -1;
+}
+
+void Lightbox::pickSpot(int at)
+{
+    m_spotAt = at >= 0 && at < int(m_spots.size()) ? at : -1;
+    m_spotBox->setVisible(m_spotAt >= 0);
+    if (m_spotAt >= 0) {
+        const Look::Spotlight &s = m_spots[size_t(m_spotAt)];
+        m_spotName->setText(tr("Face %1 of %2").arg(m_spotAt + 1).arg(m_spots.size()));
+        const double from[4] = {s.light, s.detail, s.eyeLight, s.eyeDetail};
+        for (int k = 0; k < 4; ++k) {
+            const QSignalBlocker quiet(m_spotSliders[k]);
+            m_spotSliders[k]->setValue(qRound(from[k] * 100));
+            m_spotValues[k]->setText(QString::number(m_spotSliders[k]->value()));
+        }
+    }
+    arrange();
+    update();
 }
 
 void Lightbox::mixBand(int band)
@@ -1050,31 +1287,129 @@ void Lightbox::loadPlain(const QString &file, std::function<void()> then)
 }
 
 // The photo as it was: the file as it is, with nothing done to its light and colour.
-void Lightbox::before(bool on)
+void Lightbox::before(bool on, bool asShot)
 {
-    const QString file = currentFile();
+    m_beforeAsShot = asShot;
     m_beforeOn = on && showsAdjusted();
     m_before->setChecked(m_beforeOn);
-    if (m_beforeOn && m_beforeOf != file) {
-        m_beforeImage = QImage();
-        m_beforeOf.clear();
-        loadPlain(file, [this, file] {
-            if (currentFile() != file || m_plainOf != file || !m_plain)
-                return;
-            const std::shared_ptr<SmallRaw> plain = m_plain;
-            auto image = std::make_shared<QImage>();
-            m_loader->run(this, [=] { *image = developed(plain->srgb, plain->frame, plain->gain, Look()); }, [=] {
-                if (currentFile() != file)
-                    return;
-                m_beforeImage = *image;
-                m_beforeOf = file;
-                m_fittedOf.clear();
-                update();
-            });
-        });
-    }
+    makeBefore();
+    arrange();
     m_fittedOf.clear();
     update();
+}
+
+void Lightbox::compare(bool on)
+{
+    m_compare = on && m_panel->isVisible();
+    m_compareButton->setChecked(m_compare);
+    makeBefore();
+    m_fittedOf.clear();
+    m_fittedBeforeOf.clear();
+    update();
+}
+
+// How light a finished picture is on the whole, as the light was (not as the screen has it).
+static double meanLight(const QImage &picture)
+{
+    if (picture.isNull())
+        return 0;
+    const QImage rgb = picture.convertToFormat(QImage::Format_RGB32);
+    const int step = qMax(1, qMax(rgb.width(), rgb.height()) / 300);
+    double sum = 0;
+    long n = 0;
+    const auto linear = [](int v) { return std::pow(v / 255.0, 2.2); };
+    for (int y = 0; y < rgb.height(); y += step) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        for (int x = 0; x < rgb.width(); x += step, ++n)
+            sum += 0.2126 * linear(qRed(line[x])) + 0.7152 * linear(qGreen(line[x])) + 0.0722 * linear(qBlue(line[x]));
+    }
+    return n ? sum / n : 0;
+}
+
+// The photo as it was: the file as it is, nothing done to its light and colour, but cropped as
+// the edit is and (unless that is not wanted) as bright on the whole as the edit. Made again
+// when the edit changes, one at a time.
+void Lightbox::makeBefore()
+{
+    if (!(m_beforeOn || (m_compare && m_panel->isVisible())) || m_files.isEmpty() || !showsAdjusted())
+        return;
+    const QString file = currentFile();
+    const bool asShot = m_beforeOn && m_beforeAsShot;
+    const bool match = !asShot && (m_beforeOn || m_matchLight);
+    Look look;
+    if (!asShot)
+        std::copy(m_crop, m_crop + 4, look.crop);
+    const double editLight = match ? meanLight(m_adjusted) : 0;
+    const QString key = file + QStringLiteral("\n%1 %2 %3 %4 %5 %6").arg(look.crop[0]).arg(look.crop[1]).arg(look.crop[2]).arg(look.crop[3]).arg(match).arg(editLight, 0, 'g', 4);
+    if (key == m_beforeOf)
+        return;
+    if (m_beforeBusy) {
+        m_beforeAgain = true;
+        return;
+    }
+    m_beforeBusy = true;
+    loadPlain(file, [this, file, key, look, match, editLight] {
+        if (currentFile() != file || m_plainOf != file || !m_plain) {
+            m_beforeBusy = false;
+            return;
+        }
+        const std::shared_ptr<SmallRaw> plain = m_plain;
+        auto image = std::make_shared<QImage>();
+        auto used = std::make_shared<Look>(look);
+        m_loader->run(this, [=] {
+            QImage made = developed(plain->srgb, plain->frame, plain->gain, *used);
+            const double light = match ? meanLight(made) : 0;
+            if (match && light > 1e-6 && editLight > 1e-6) {
+                used->exposure = qBound(-4.0, std::log2(editLight / light), 4.0);
+                made = developed(plain->srgb, plain->frame, plain->gain, *used);
+            }
+            *image = made;
+        }, [=] {
+            m_beforeBusy = false;
+            if (currentFile() == file) {
+                m_beforeImage = *image;
+                m_beforeOf = key;
+                m_beforeLook = *used;
+                m_fittedOf.clear();
+                m_fittedBeforeOf.clear();
+                update();
+            }
+            if (m_beforeAgain) {
+                m_beforeAgain = false;
+                makeBefore();
+            }
+        });
+    });
+}
+
+// The photo as it was, whole, for the glass on the left side by side.
+void Lightbox::askWholeBefore()
+{
+    if (!m_loupe || m_wholeBeforeBusy || m_files.isEmpty() || m_beforeOf.isEmpty())
+        return;
+    const QString file = currentFile(), key = m_beforeOf + "\nwhole";
+    if (key == m_wholeBeforeOf || !m_beforeOf.startsWith(file + "\n"))
+        return;
+    m_wholeBeforeBusy = true;
+    auto image = std::make_shared<QImage>();
+    auto plain = std::make_shared<std::shared_ptr<CleanedLight>>(m_plainWholeOf == file ? m_plainWhole : nullptr);
+    const Look look = m_beforeLook;
+    const Brightness mode = cleanBrightness();
+    m_loader->run(this, [=] {
+        if (!*plain)
+            *plain = std::make_shared<CleanedLight>(plainLight(file, mode));
+        if (!(*plain)->isNull())
+            *image = developed((*plain)->srgb, (*plain)->frame, (*plain)->gain, look);
+    }, [=] {
+        m_wholeBeforeBusy = false;
+        if (currentFile() != file)
+            return;
+        m_plainWhole = *plain;
+        m_plainWholeOf = file;
+        m_wholeBefore = *image;
+        m_wholeBeforeOf = key;
+        update();
+    });
 }
 
 // What the panel says of the shown file's cleaning when nothing else is saying it, and what its button is for.
@@ -1084,7 +1419,10 @@ void Lightbox::cleanState()
     const bool cleaned = m_cleaned && m_cleanOf == file, cleaning = m_cleanOf == file && cleaningNow();
     m_cleanButton->setEnabled(!cleaning);
     m_cleanButton->setText(cleaning ? tr("Cleaning...") : cleaned ? tr("Clean Again") : tr("Clean (C)"));
-    if (!cleaned && !cleaning && (m_cleanOf != file || m_cleanOf.isEmpty()))
+    if (!m_files.isEmpty() && m_files[m_index].type != FileType::Raw)
+        m_cleanNote->setText(tr("You should really be shooting RAW... A JPEG is the camera's finished picture: there is less light here "
+                                "to bring back, and cleaning is for RAW files."));
+    else if (!cleaned && !cleaning && (m_cleanOf != file || m_cleanOf.isEmpty()))
         m_cleanNote->setText(tr("Not cleaned. Clean (C) takes the noise off and undoes the blur: it takes a while, once."));
 }
 
@@ -1170,6 +1508,7 @@ void Lightbox::render()
 {
     if (!m_small)
         return;
+    findFaces();
     if (m_rendering) {
         m_renderAgain = true;       // once this one is done: the sliders have moved on
         return;
@@ -1186,6 +1525,7 @@ void Lightbox::render()
             m_adjustedOf = file;
             m_fittedOf.clear();
             update();
+            makeBefore();
         }
         if (m_renderAgain) {
             m_renderAgain = false;
@@ -1317,7 +1657,11 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
     case Qt::Key_J: quickJpg(); break;
     case Qt::Key_C: clean(); break;
     case Qt::Key_A: adjust(!m_adjust->isChecked()); break;
-    case Qt::Key_B: before(!m_beforeOn); break;
+    case Qt::Key_B: before(!m_beforeOn, event->modifiers() & Qt::ShiftModifier); break;       // (Shift: as the camera had it)
+    case Qt::Key_S:
+        if (m_panel->isVisible())
+            compare(!m_compare);
+        break;
     case Qt::Key_Z:
         if (event->modifiers() & Qt::ControlModifier)
             stepBack(event->modifiers() & Qt::ShiftModifier ? -1 : 1);      // undo, and with Shift redo
@@ -1330,6 +1674,12 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
         break;
     case Qt::Key_Shift: update(); break;        // (the healed spots are ringed while it is held)
     case Qt::Key_L: clipping(!m_clipping); break;
+    case Qt::Key_H:         // the guide down the left: put away, or out again (and kept so)
+        QSettings().setValue("show_guide", !QSettings().value("show_guide", true).toBool());
+        arrange();
+        m_fittedOf.clear();
+        update();
+        break;
     case Qt::Key_R:
         if (m_panel->isVisible())
             crop(!m_cropping);
@@ -1382,7 +1732,7 @@ void Lightbox::healAt(const QPoint &at, double radius)
     const QPointF plain((at.x() - photo.left() + 0.5) / qMax(1, photo.width()), (at.y() - photo.top() + 0.5) / qMax(1, photo.height()));
     const bool underGlass = qAbs(plain.x() - share.x()) > 1e-9 || qAbs(plain.y() - share.y()) > 1e-9;
     const double r = radius >= 3 ? radius * shareOfADot(photo, underGlass, devicePixelRatioF() / m_zoom, m_whole.width()) * across : 0.005;
-    m_heal.push_back(Look::Spot{x, y, qBound(0.0008, r, 0.08)});
+    m_heal.push_back(Look::Spot{x, y, qBound(0.0008, r, 0.25)});
     lookChanged();
 }
 
@@ -1401,7 +1751,7 @@ bool Lightbox::unhealAt(const QPoint &at)
         const double dx = m_heal[i].x - x, dy = (m_heal[i].y - y) * tall;
         if (dx * dx + dy * dy <= m_heal[i].r * m_heal[i].r * 1.5) {
             m_heal.erase(m_heal.begin() + long(i));
-            m_toaster->show(tr("The healed spot is taken off"), "info");
+            m_toaster->show(tr("The revived spot is taken off"), "info");
             lookChanged();
             return true;
         }
@@ -1642,6 +1992,17 @@ void Lightbox::mousePressEvent(QMouseEvent *event)
         update();
         return;
     }
+    if (m_panel->isVisible() && showsAdjusted() && !m_loupe && !m_cropping && !video && !(event->modifiers() & Qt::ShiftModifier) && photo.contains(event->pos())) {
+        pickSpot(spotUnder(event->pos()));
+        return;
+    }
+    if (m_loupe && !video && m_compare && m_panel->isVisible() && !m_beforeOn && !m_pinned && beforeRect().contains(event->pos()) && !m_fittedBefore.isNull()) {
+        const QRect left = beforeRect();
+        m_pinned = true;
+        m_pinAt = QPointF((event->pos().x() - left.left() + 0.5) / left.width(), (event->pos().y() - left.top() + 0.5) / left.height());
+        update();
+        return;
+    }
     if (m_loupe && !video && (photo.contains(event->pos()) || m_pinned)) {
         // The magnifying glass stays where it is clicked, for the sliders to be moved under it; a click again lets it go.
         m_pinned = !m_pinned && photo.contains(event->pos());
@@ -1687,10 +2048,10 @@ QString Lightbox::wholeKey() const
     if (m_files.isEmpty())
         return QString();
     const FileInfo &f = m_files[m_index];
-    if (f.type != FileType::Raw || f.isExport)
+    if ((f.type != FileType::Raw && f.type != FileType::Image) || f.isExport)
         return f.filepath;
     const bool asItWas = m_beforeOn && showsAdjusted(), cleaned = !asItWas && m_cleaned && m_cleanOf == f.filepath;
-    const Look look = asItWas ? Look() : shownLook();
+    const Look look = asItWas ? m_beforeLook : shownLook();
     return f.filepath + (cleaned ? QStringLiteral("\ncleaned\n") : QStringLiteral("\nas it is\n"))
            + QString::fromUtf8(QJsonDocument(look.toJson()).toJson(QJsonDocument::Compact));
 }
@@ -1710,12 +2071,12 @@ void Lightbox::askWhole()
     auto image = std::make_shared<QImage>();
     auto plain = std::make_shared<std::shared_ptr<CleanedLight>>(m_plainWholeOf == file ? m_plainWhole : nullptr);
     std::function<void()> work;
-    if (f.type != FileType::Raw || f.isExport) {
+    if ((f.type != FileType::Raw && f.type != FileType::Image) || f.isExport) {
         work = [=] { *image = loadImage(file, 0); };
     } else {
         const bool asItWas = m_beforeOn && showsAdjusted();
         const std::shared_ptr<CleanedLight> cleaned = !asItWas && m_cleaned && m_cleanOf == file ? m_cleaned : nullptr;
-        const Look look = asItWas ? Look() : shownLook();
+        const Look look = asItWas ? m_beforeLook : shownLook();
         const Brightness mode = cleanBrightness();
         work = [=] {
             std::shared_ptr<CleanedLight> light = cleaned;
@@ -1785,12 +2146,10 @@ void Lightbox::colour()
 {
     const Scheme &s = scheme();
     m_colouredFor = s.name;
-    for (QLabel *heading : m_headings) {
+    for (QPushButton *heading : m_headings) {
         if (heading)
-            heading->setStyleSheet("color: " + s.accent + "; font-weight: bold; padding-top: 6px;");
+            heading->setStyleSheet("QPushButton { color: " + s.accent + "; font-weight: bold; padding: 6px 0 0 0; background: transparent; border: none; text-align: left; min-width: 0; }");
     }
-    if (QLabel *mixer = m_panel->findChild<QLabel *>("mixHeading"))
-        mixer->setStyleSheet("color: " + s.accent + "; font-weight: bold; padding-top: 6px;");
     const QString sheet = QStringLiteral(
         "QSlider { min-height: 18px; }"
         "QSlider::groove:horizontal { height: 4px; background: rgba(255, 255, 255, 40); border-radius: 2px; }"
@@ -1817,7 +2176,34 @@ void Lightbox::changeEvent(QEvent *event)
 
 QRect Lightbox::pictureArea() const
 {
-    return QRect(70, 16, width() - 140 - (m_panel->isVisible() ? kPanelWidth + 12 : 0), qMax(50, m_name->y() - 28));
+    const QRect full = fullPictureArea();
+    if (!m_compare || !m_panel->isVisible() || m_beforeOn)
+        return full;
+    const int half = (full.width() - 12) / 2;
+    return QRect(full.left() + half + 12, full.top(), full.width() - half - 12, full.height());       // (side by side: the edit on the right)
+}
+
+QRect Lightbox::compareArea() const
+{
+    const QRect full = fullPictureArea();
+    return QRect(full.left(), full.top(), (full.width() - 12) / 2, full.height());
+}
+
+QRect Lightbox::beforeRect() const
+{
+    const QRect area = compareArea();
+    if (m_fittedBefore.isNull())
+        return area;
+    const QSize size = m_fittedBefore.size() / m_fittedBefore.devicePixelRatio();
+    return QRect(area.center() - QPoint(size.width() / 2, size.height() / 2), size);
+}
+
+QRect Lightbox::fullPictureArea() const
+{
+    // (while adjusting, the guide down the left and the sliders down the right take their room)
+    // (in a window too narrow for the guide, the side-by-side box sits over the corner instead: the photo keeps its room)
+    const int left = m_panel->isVisible() && m_guide->isVisible() ? 70 + 240 + 12 : 70;
+    return QRect(left, 16, width() - left - 70 - (m_panel->isVisible() ? kPanelWidth + 12 : 0), qMax(50, m_name->y() - 28));
 }
 
 void Lightbox::arrange()
@@ -1847,6 +2233,24 @@ void Lightbox::arrange()
     if (m_panel->sizeHint().height() > tall)
         m_histogram->setVisible(false);
     m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panel->sizeHint().height(), tall));
+    // the guide: while adjusting, in a window wide enough to give it room
+    m_compareBox->setVisible(m_panel->isVisible() && m_spotAt >= 0);       // (the spotlight's sliders, when a face is picked)
+    if (m_compareBox->isVisible()) {
+        m_compareBox->setFixedWidth(240);
+        m_compareBox->adjustSize();
+        m_compareBox->move(70, 64);
+        m_compareBox->raise();
+    }
+    const bool guide = m_panel->isVisible() && w >= 1300 && QSettings().value("show_guide", true).toBool();      // (a narrower one gives the photo the room)
+    m_guide->setVisible(guide);
+    if (guide) {
+        m_guide->setStyleSheet(QStringLiteral("QLabel#guide { color: #C8C8C8; font-size: 11px; background: rgba(20, 20, 30, 200); "
+                                              "border: 1px solid #404050; border-radius: 6px; padding: 8px; }"));
+        m_guide->setFixedWidth(240);
+        m_guide->adjustSize();
+        m_guide->move(70, 64 + (m_compareBox->isVisible() ? m_compareBox->height() + 10 : 0));
+        m_guide->raise();
+    }
 }
 
 void Lightbox::resizeEvent(QResizeEvent *)
@@ -1874,7 +2278,38 @@ void Lightbox::paintEvent(QPaintEvent *)
         return;
     }
     const QImage *it = nullptr;
-    const bool asItWas = m_beforeOn && showsAdjusted() && m_beforeOf == f.filepath && !m_beforeImage.isNull();
+    const bool asItWas = m_beforeOn && showsAdjusted() && m_beforeOf.startsWith(f.filepath + "\n") && !m_beforeImage.isNull();
+    // Side by side: the photo as it was in the left half, as it is made for it.
+    const bool sideBySide = m_compare && m_panel->isVisible() && !m_beforeOn && showsAdjusted() && !video;
+    QRect beforeAt;
+    if (sideBySide) {
+        const QRect left = compareArea();
+        const qreal ratio = devicePixelRatioF();
+        if (m_beforeOf.startsWith(f.filepath + "\n") && !m_beforeImage.isNull()) {
+            if (m_fittedBeforeOf != m_beforeOf || m_fittedBeforeIn != left.size() || m_fittedBefore.isNull()) {
+                const QSize target = m_beforeImage.size().scaled(left.size() * ratio, Qt::KeepAspectRatio);
+                m_fittedBefore = QPixmap::fromImage(target.width() < m_beforeImage.width() ? m_beforeImage.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation) : m_beforeImage);
+                m_fittedBefore.setDevicePixelRatio(ratio);
+                m_fittedBeforeOf = m_beforeOf;
+                m_fittedBeforeIn = left.size();
+            }
+            beforeAt = beforeRect();
+            p.drawPixmap(beforeAt.topLeft(), m_fittedBefore);
+        } else {
+            p.drawText(left, Qt::AlignCenter, tr("Loading..."));
+        }
+        QFont tag = font();
+        tag.setPixelSize(13);
+        tag.setBold(true);
+        p.setFont(tag);
+        const QRect where = beforeAt.isNull() ? left : beforeAt;
+        const QString text = m_matchLight ? tr("BEFORE (as bright)") : tr("BEFORE");
+        const QRect box(where.left() + 10, where.top() + 10, p.fontMetrics().horizontalAdvance(text) + 16, 24);
+        p.fillRect(box, QColor(0, 0, 0, 190));
+        p.setPen(QColor(scheme().mark));
+        p.drawText(box, Qt::AlignCenter, text);
+        p.setPen(QColor(colour::silver));
+    }
     if (video) {
         it = &*still;
     } else if (asItWas) {
@@ -1894,7 +2329,7 @@ void Lightbox::paintEvent(QPaintEvent *)
         return;
     }
     const qreal dpr = devicePixelRatioF();
-    const QString shown = f.filepath + (asItWas ? QStringLiteral("\nbefore") : QString());
+    const QString shown = f.filepath + (asItWas ? QStringLiteral("\nbefore\n") + m_beforeOf : QString());
     if (m_fittedOf != shown || m_fittedIn != area.size() || m_fitted.isNull()) {
         const QSize target = it->size().scaled(area.size() * dpr, Qt::KeepAspectRatio);
         const QImage fitted = target.width() < it->width() ? it->scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation) : *it;
@@ -1993,53 +2428,32 @@ void Lightbox::paintEvent(QPaintEvent *)
             }
         }
     }
-    if (m_panel->isVisible() && showsAdjusted() && !video && !m_cropping && (m_healDrawing || (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier))) {
-        p.save();
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(scheme().accent), 1));
-        const double x0 = m_crop[0], y0 = m_crop[1], wide = qMax(1e-6, m_crop[2] - m_crop[0]), tall = qMax(1e-6, m_crop[3] - m_crop[1]);
-        for (const Look::Spot &spot : m_heal) {
-            const QPointF c(at.left() + (spot.x - x0) / wide * at.width(), at.top() + (spot.y - y0) / tall * at.height());
-            const double r = qMax(3.0, spot.r / wide * at.width());
-            if (at.contains(c.toPoint()))
-                p.drawEllipse(c, r, r);
-        }
-        if (m_healDrawing) {
-            const QPoint across = m_healTo - m_healFrom;
-            const double r = std::sqrt(double(across.x() * across.x() + across.y() * across.y()));
-            p.setPen(QPen(QColor(scheme().mark), 2));
-            if (r >= 3)
-                p.drawEllipse(QPointF(m_healFrom), r, r);
-        }
-        p.restore();
-    }
-    const QPoint glassAt = m_pinned ? QPoint(at.left() + int(m_pinAt.x() * at.width()), at.top() + int(m_pinAt.y() * at.height())) : m_pointer;
-    if (m_loupe && !video && !m_cropping && at.contains(glassAt)) {
-        askWhole();
-        // (while the whole picture is being made again after a change, the one from before the change
-        // goes on being shown: the glass does not fall back to the soft picture and jump)
-        const bool whole = !m_whole.isNull() && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(f.filepath + "\n"));
+    QPoint glassAt = m_pinned ? QPoint(at.left() + int(m_pinAt.x() * at.width()), at.top() + int(m_pinAt.y() * at.height())) : m_pointer;
+    if (sideBySide && !m_pinned && beforeAt.contains(m_pointer))        // (over the photo as it was: the same place of the edit)
+        glassAt = QPoint(at.left() + int((m_pointer.x() - beforeAt.left() + 0.5) / beforeAt.width() * at.width()),
+                         at.top() + int((m_pointer.y() - beforeAt.top() + 0.5) / beforeAt.height() * at.height()));
+    // One glass: about `centre` on the photo at `photo`, from `whole` if it is here (else `fitted`, made larger).
+    const auto drawGlass = [&](const QPoint &centre, const QRect &photo, const QImage &whole, bool haveWhole, const QPixmap &fitted, const QString &said) {
         const int r = qBound(90, qMin(width(), height()) / 5, 220);
-        const QRect glass(glassAt - QPoint(r, r), QSize(2 * r, 2 * r));
-        const double u = (glassAt.x() - at.left() + 0.5) / at.width(), v = (glassAt.y() - at.top() + 0.5) / at.height();
+        const QRect glass(centre - QPoint(r, r), QSize(2 * r, 2 * r));
+        const double u = (centre.x() - photo.left() + 0.5) / photo.width(), v = (centre.y() - photo.top() + 0.5) / photo.height();
         QPainterPath round;
         round.addEllipse(glass);
         p.save();
         p.setRenderHint(QPainter::Antialiasing);
         p.setClipPath(round);
         p.fillRect(glass, Qt::black);
-        if (whole) {
+        if (haveWhole) {
             // (so many of the picture's places across the glass: one to m_zoom of the screen's own dots)
             const double across = 2.0 * r * dpr / m_zoom;
-            const QRectF from(u * m_whole.width() - across / 2, v * m_whole.height() - across / 2, across, across);
+            const QRectF from(u * whole.width() - across / 2, v * whole.height() - across / 2, across, across);
             p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-            p.drawImage(QRectF(glass), m_whole, from);
-        } else {
+            p.drawImage(QRectF(glass), whole, from);
+        } else if (!fitted.isNull()) {
             const double across = 2.0 * r * dpr / (2.0 * m_zoom);
-            const QRectF from(u * m_fitted.width() - across / 2, v * m_fitted.height() - across / 2, across, across);
+            const QRectF from(u * fitted.width() - across / 2, v * fitted.height() - across / 2, across, across);
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            p.drawPixmap(QRectF(glass), m_fitted, from);
+            p.drawPixmap(QRectF(glass), fitted, from);
         }
         p.setClipping(false);
         p.setPen(QPen(QColor(scheme().accent), 2));
@@ -2049,11 +2463,97 @@ void Lightbox::paintEvent(QPaintEvent *)
         tag.setPixelSize(12);
         tag.setBold(true);
         p.setFont(tag);
-        const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) + (m_pinned ? tr("  (held: click to let go)") : QString()) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
-        const QRect box(glass.center().x() - (p.fontMetrics().horizontalAdvance(text) + 14) / 2, glass.bottom() + 6, p.fontMetrics().horizontalAdvance(text) + 14, 20);
+        const QRect box(glass.center().x() - (p.fontMetrics().horizontalAdvance(said) + 14) / 2, glass.bottom() + 6, p.fontMetrics().horizontalAdvance(said) + 14, 20);
         p.fillRect(box, QColor(0, 0, 0, 200));
         p.setPen(QColor(scheme().mark));
-        p.drawText(box, Qt::AlignCenter, text);
+        p.drawText(box, Qt::AlignCenter, said);
+        p.restore();
+    };
+    if (m_loupe && !video && !m_cropping && at.contains(glassAt)) {
+        askWhole();
+        // (while the whole picture is being made again after a change, the one from before the change
+        // goes on being shown: the glass does not fall back to the soft picture and jump)
+        const bool whole = !m_whole.isNull() && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(f.filepath + "\n"));
+        const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) + (m_pinned ? tr("  (held: click to let go)") : QString()) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
+        drawGlass(glassAt, at, m_whole, whole, m_fitted, text);
+        // Side by side: a second glass, on the same place of the photo as it was.
+        if (sideBySide && !beforeAt.isNull()) {
+            askWholeBefore();
+            const QPoint there(beforeAt.left() + int((glassAt.x() - at.left() + 0.5) / at.width() * beforeAt.width()),
+                               beforeAt.top() + int((glassAt.y() - at.top() + 0.5) / at.height() * beforeAt.height()));
+            const bool wholeBefore = !m_wholeBefore.isNull() && m_wholeBeforeOf.startsWith(f.filepath + "\n");
+            drawGlass(there, beforeAt, m_wholeBefore, wholeBefore, m_fittedBefore, wholeBefore ? tr("before") : tr("reading the whole picture..."));
+        }
+    }
+    // Spotlights: the face under the pointer ringed thinly, the one picked more; while the glass is not out.
+    if (m_panel->isVisible() && showsAdjusted() && !video && !m_cropping && !m_beforeOn && !m_loupe) {
+        const int under = spotUnder(m_pointer);
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(Qt::NoBrush);
+        for (int i = 0; i < int(m_spots.size()); ++i) {
+            if (i != under && i != m_spotAt)
+                continue;
+            const QRectF r = spotRect(m_spots[size_t(i)]);
+            const QRectF oval(r.center() - QPointF(0.62 * r.width(), 0.8 * r.height()), QSizeF(1.24 * r.width(), 1.6 * r.height()));
+            p.setPen(QPen(QColor(0, 0, 0, 160), i == m_spotAt ? 4 : 3));
+            p.drawEllipse(oval);
+            p.setPen(QPen(QColor(scheme().accent), i == m_spotAt ? 2 : 1, i == m_spotAt ? Qt::SolidLine : Qt::DashLine));
+            p.drawEllipse(oval);
+        }
+        p.restore();
+    }
+    // The healed spots (while Shift is held), and the circle being drawn round one: over everything, the glass too.
+    if (m_panel->isVisible() && showsAdjusted() && !video && !m_cropping && (m_healDrawing || (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier))) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(scheme().accent), 1));
+        const double x0 = m_crop[0], y0 = m_crop[1], wide = qMax(1e-6, m_crop[2] - m_crop[0]), tall = qMax(1e-6, m_crop[3] - m_crop[1]);
+        // (where the glass is out over the picture, a spot under it is ringed as the glass shows it: there, and that large)
+        const bool glassOut = m_loupe && !m_whole.isNull() && at.contains(glassAt) && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(f.filepath + "\n"));
+        const int glassR = qBound(90, qMin(width(), height()) / 5, 220);
+        const double each = devicePixelRatioF() / m_zoom;      // (of the whole picture's dots to one of the lightbox's)
+        const QPointF glassShare((glassAt.x() - at.left() + 0.5) / at.width(), (glassAt.y() - at.top() + 0.5) / at.height());
+        for (const Look::Spot &spot : m_heal) {
+            const QPointF share((spot.x - x0) / wide, (spot.y - y0) / tall);
+            QPointF c(at.left() + share.x() * at.width(), at.top() + share.y() * at.height());
+            double r = qMax(3.0, spot.r / wide * at.width());
+            if (glassOut) {
+                const QPointF inGlass(glassAt.x() + (share.x() - glassShare.x()) * m_whole.width() / each,
+                                      glassAt.y() + (share.y() - glassShare.y()) * m_whole.height() / each);
+                const QPointF off = inGlass - QPointF(glassAt);
+                if (off.x() * off.x() + off.y() * off.y() <= double(glassR) * glassR) {
+                    c = inGlass;
+                    r = qMax(3.0, spot.r / wide * m_whole.width() / each);
+                } else if (std::hypot(c.x() - glassAt.x(), c.y() - glassAt.y()) <= glassR) {
+                    continue;       // (hidden by the glass, but not among what it shows: not drawn over it)
+                }
+            }
+            if (at.contains(c.toPoint()))
+                p.drawEllipse(c, r, r);
+        }
+        if (m_healDrawing) {
+            const QPoint across = m_healTo - m_healFrom;
+            const double r = std::sqrt(double(across.x() * across.x() + across.y() * across.y()));
+            if (r >= 3) {
+                // a pentagram in its circle, point down: what is in the circle is healed
+                QPainterPath star;
+                for (int i = 0; i <= 5; ++i) {
+                    const double angle = M_PI / 2 + i * 4 * M_PI / 5;     // (every second point of five: the star's lines)
+                    const QPointF at(m_healFrom.x() + r * std::cos(angle), m_healFrom.y() + r * std::sin(angle));
+                    if (i == 0)
+                        star.moveTo(at);
+                    else
+                        star.lineTo(at);
+                }
+                star.addEllipse(QPointF(m_healFrom), r, r);
+                p.setPen(QPen(QColor(0, 0, 0, 200), 4));       // (dark under light: it shows on any picture)
+                p.drawPath(star);
+                p.setPen(QPen(QColor(scheme().mark), 2));
+                p.drawPath(star);
+            }
+        }
         p.restore();
     }
 }

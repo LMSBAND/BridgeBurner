@@ -1,6 +1,8 @@
 // See surface.h.
 #include "surface.h"
 
+#include <QDateTime>
+#include <cstdlib>
 #include <QFile>
 #include <QRegularExpression>
 #include <QSocketNotifier>
@@ -155,6 +157,7 @@ bool Surface::open()
 
 void Surface::close()
 {
+    std::fill(m_told, m_told + 9, -1);
 #ifdef Q_OS_LINUX
     delete m_notifier;
     m_notifier = nullptr;
@@ -177,7 +180,20 @@ void Surface::read()
         }
         for (const SurfaceEvent &e : m_parser.feed(QByteArray(buffer, int(n)))) {
             switch (e.kind) {
-            case SurfaceEvent::Fader: emit faderMoved(e.strip, e.value); break;
+            case SurfaceEvent::Fader:
+                if (e.strip < 9) {
+                    m_heard[e.strip] = e.value;
+                    m_heardAt[e.strip] = QDateTime::currentMSecsSinceEpoch();
+                    // Said straight back, as it is: the fader's motor holds it wherever it was last
+                    // told to be whenever it thinks no hand is on it, and its touch comes and goes
+                    // under a hand (a few hundredths of a second at a time). Told where the hand
+                    // has it, the motor goes with the hand instead of pulling against it.
+                    const QByteArray back = surfaceFader(e.strip, e.value);
+                    if (::write(m_fd, back.constData(), size_t(back.size())) >= 0)
+                        m_told[e.strip] = e.value;
+                }
+                emit faderMoved(e.strip, e.value);
+                break;
             case SurfaceEvent::Knob: emit knobTurned(e.strip, e.value); break;
             case SurfaceEvent::Jog: emit wheelTurned(e.value); break;
             case SurfaceEvent::Touch:
@@ -200,7 +216,13 @@ void Surface::read()
 void Surface::fader(int strip, int value)
 {
 #ifdef Q_OS_LINUX
-    if (m_fd >= 0) {
+    if (m_fd >= 0 && strip >= 0 && strip < 9) {
+        if (m_touched[strip] || QDateTime::currentMSecsSinceEpoch() - m_heardAt[strip] < 700)
+            return;         // (a hand is on it, or was a moment ago)
+        if ((m_heard[strip] >= 0 && std::abs(value - m_heard[strip]) < 160) || value == m_told[strip])
+            return;         // (it is there already: the slider's steps are coarser than the fader's)
+        m_told[strip] = value;
+        m_heard[strip] = -1;
         const QByteArray m = surfaceFader(strip, value);
         if (::write(m_fd, m.constData(), size_t(m.size())) < 0 && errno != EAGAIN)
             close();

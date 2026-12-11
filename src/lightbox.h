@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -56,6 +57,11 @@ public:
     QString currentFile() const { return m_files.value(m_index).filepath; }
     bool magnifying() const { return m_loupe; }
     bool showsClipping() const { return m_clipping; }
+    bool comparing() const { return m_compare; }
+    QImage beforePicture() const { return m_beforeImage; }
+    Look beforeLook() const { return m_beforeLook; }
+    int spotCount() const { return int(m_spots.size()); }
+    void setFoundFaces(const std::vector<Look::Spotlight> &found);      // (for the tests: faces as if found)
     bool cropping() const { return m_cropping; }
     bool glassPinned() const { return m_pinned; }
     QSize magnifiedFrom() const { return m_wholeOf.isEmpty() ? QSize() : m_whole.size(); }     // the whole picture the glass shows a piece of, once it is here
@@ -91,7 +97,15 @@ private:
     void startClean(const QString &file, bool again = false);     // again: even if its cleaning was kept
     void dropClean();
     void cleanState();          // what the panel says of the cleaning, and what its button does
-    void before(bool on);       // the photo as it was, shown in place of what was made of it
+    // the photo as it was, shown in place of what was made of it: cropped as the edit is, and as
+    // bright (asShot: neither, as the camera had it)
+    void before(bool on, bool asShot = false);
+    void makeBefore();          // ...that picture made (for Before, and for side by side), if it is not here
+    void compare(bool on);      // side by side: the photo as it was on the left, the edit on the right
+    void askWholeBefore();      // the photo as it was, whole, for the glass on the left
+    QRect fullPictureArea() const;      // where the photo goes, before side by side splits it
+    QRect compareArea() const;          // side by side: where the photo as it was goes (the left half)
+    QRect beforeRect() const;           // ...and where it is in that
     void crop(bool on);         // cropping: the whole photo with the kept part marked, to be drawn again with the mouse
     Look shownLook() const;     // the Look what is on the screen is developed with
     QRect photoRect() const;    // where the fitted picture is in the lightbox
@@ -132,6 +146,7 @@ private:
     QDateTime m_editedAt;               // when darktable last wrote the shown photo's sidecar, as of when it was read
 
     QLabel *m_name, *m_counter;
+    QLabel *m_guide;                    // while adjusting: how the glass and Revive are worked, down the left
     QLabel *m_facts;                    // beside the name: how the shown photo was taken, and how large it is
     QHash<QString, QString> m_factsOf;  // ...read already, for the photos that were shown
     QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_play;
@@ -144,6 +159,21 @@ private:
     bool m_cropping = false;
     double m_crop[4] = {0, 0, 1, 1};    // the shown file's crop, as its Look has it
     std::vector<Look::Spot> m_heal;     // ...and its healed spots
+    // Spotlights: the faces found in the shown photo (and those its Look already has), each with
+    // its own light and detail. One is picked by a click on it, and its sliders are on the left.
+    std::vector<Look::Spotlight> m_spots;
+    std::vector<Look::Spotlight> m_found;       // ...what was found in it (m_foundOf says which)
+    QString m_foundOf;
+    int m_spotAt = -1;                  // the one picked (-1: none)
+    QWidget *m_spotBox;
+    QLabel *m_spotName;
+    QSlider *m_spotSliders[4] = {};
+    QLabel *m_spotValues[4] = {};
+    void findFaces();                   // the faces in the shown photo found, if they are not already
+    void mergeSpots();                  // what was found, beside what the Look has
+    void pickSpot(int at);
+    int spotUnder(const QPoint &at) const;      // which spotlight's face is under a place of the lightbox (-1: none)
+    QRectF spotRect(const Look::Spotlight &s) const;    // where a spotlight's face is on the screen
     double m_mix[Look::Bands][4] = {};  // ...and its mixer
     int m_mixBand = 0;                  // the band the mixer's three sliders are now for
     Surface *m_surface = nullptr;
@@ -198,7 +228,7 @@ private:
     QPixmap m_clipped;                  // what is clipped of the fitted picture, to lay over it
     QWidget *m_panel;
     QSlider *m_sliders[Sliders] = {};
-    QLabel *m_headings[2] = {};         // "Light", "Colour"
+    QPushButton *m_headings[3] = {};    // "Light", "Colour", "Mixer": each folds its section away, or out (kept so)
     QString m_colouredFor;              // the colours the sliders were last given
     QLabel *m_values[Sliders];
     QTimer *m_keep_soon;
@@ -221,6 +251,20 @@ private:
     std::shared_ptr<SmallRaw> m_plain;          // the shown RAW file as it is (not cleaned), small (m_plainOf says which)
     QString m_plainOf;
     bool m_beforeOn = false;                    // the photo as it was is what is shown
+    bool m_beforeAsShot = false;                // ...as the camera had it (Shift+B): not cropped, not matched
+    Look m_beforeLook;                          // what it was developed with (its crop, and the light that matches)
+    bool m_beforeBusy = false, m_beforeAgain = false;
+    bool m_compare = false;                     // side by side
+    bool m_matchLight = true;                   // ...with the photo as it was as bright as the edit
+    QWidget *m_compareBox;
+    QPushButton *m_compareButton;
+    QCheckBox *m_matchBox;
+    QPixmap m_fittedBefore;                     // the photo as it was, at the size it is shown at, side by side
+    QString m_fittedBeforeOf;
+    QSize m_fittedBeforeIn;
+    QImage m_wholeBefore;                       // ...and whole, for the glass (m_wholeBeforeOf says which)
+    QString m_wholeBeforeOf;
+    bool m_wholeBeforeBusy = false;
     QImage m_beforeImage;                       // ...this (m_beforeOf says of which)
     QString m_beforeOf;
     bool m_loupe = false;                       // the magnifying glass is out

@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QVersionNumber>
@@ -80,6 +81,7 @@ Release parseRelease(const QByteArray &json)
         const QString name = asset.value("name").toString();
         r.files.insert(name, asset.value("browser_download_url").toString());
         r.sizes.insert(name, qint64(asset.value("size").toDouble()));
+        r.labels.insert(name, asset.value("label").toString());
     }
     return r;
 }
@@ -226,6 +228,13 @@ bool lookForUpdate(Update *update, QString *why, const Tick &tick)
     update->url = release.files.value(update->name);
     update->size = release.sizes.value(update->name);
     update->sumsUrl = release.files.value("SHA256SUMS");
+    // (a Mac build carried over from an older release is that older version: it is what is offered)
+    static const QRegularExpression carried(QStringLiteral("^Bridge Burner (\\d+(?:\\.\\d+)*) for "));
+    const QRegularExpressionMatch m = carried.match(release.labels.value(update->name));
+    if (m.hasMatch()) {
+        update->version = m.captured(1);
+        update->newer = isNewer(update->version, QStringLiteral(BB_VERSION));
+    }
 #if defined(Q_OS_WIN)
     const bool swappable = true;
 #elif defined(Q_OS_MAC)

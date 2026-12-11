@@ -75,6 +75,12 @@ private:
     QSocketNotifier *m_notifier = nullptr;
     SurfaceParser m_parser;
     bool m_touched[9] = {};
+    // What each fader last said of itself, and when, and what it was last told: a fader is not
+    // told to go where it is already (to within a step), nor told anything while a hand is on it
+    // or has just been. Otherwise its motor fights the hand, and it feels rough.
+    int m_heard[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+    qint64 m_heardAt[9] = {};
+    int m_told[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
     QString m_why, m_name;
 };
 

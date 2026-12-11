@@ -640,6 +640,10 @@ static void test_updater()
     CHECK_EQ(release.files.value("BridgeBurner-x86_64.AppImage"), QString("https://example.org/a.AppImage"));
     CHECK_EQ(release.sizes.value("BridgeBurner-x86_64.AppImage"), qint64(1234));
     CHECK_EQ(parseRelease("{\"message\": \"Not Found\"}").version, QString());
+    // a Mac build carried from an older release says which version it is
+    const Release carried = parseRelease(R"({"tag_name": "v3.4.2", "assets": [
+        {"name": "BridgeBurner-arm64.dmg", "label": "Bridge Burner 3.4.0 for Mac", "browser_download_url": "https://example.org/a.dmg"}]})");
+    CHECK_EQ(carried.labels.value("BridgeBurner-arm64.dmg"), QString("Bridge Burner 3.4.0 for Mac"));
     CHECK(isNewer("3.1.0", "3.0.0"));
     CHECK(isNewer("3.0.10", "3.0.9"));
     CHECK(!isNewer("3.0.0", "3.0.0"));
@@ -1414,6 +1418,36 @@ static void test_light()
         const QRgb other = developed(bright, plain, 1.0, cool).pixel(3, 3);
         CHECK(qBlue(other) > qRed(other));
     }
+    // spotlights: a face's light raised (and its eyes'), kept with the Look; away from it, the picture as it was
+    {
+        Grid flat[3] = {Grid(200, 150, 0.1f), Grid(200, 150, 0.1f), Grid(200, 150, 0.1f)};
+        RawFrame plain;
+        Look lit;
+        Look::Spotlight face;
+        face.x = 0.5;
+        face.y = 0.5;
+        face.size = 0.2;            // (40 dots across)
+        face.light = 1;
+        lit.spotlights.push_back(face);
+        Look::Spotlight idle = face;
+        idle.light = 0;
+        idle.x = 0.1;
+        lit.spotlights.push_back(idle);      // (asks for nothing: not kept)
+        CHECK(!lit.isPlain());
+        const Look again = Look::fromJson(lit.toJson());
+        CHECK(again.spotlights.size() == 1 && again.spotlights[0].light == 1 && again.spotlights[0].size == 0.2);
+        const QImage asIs = developed(flat, plain, 1.0, Look()), brighter = developed(flat, plain, 1.0, lit);
+        CHECK(qGreen(brighter.pixel(100, 75)) > qGreen(asIs.pixel(100, 75)) + 15);
+        CHECK(qAbs(qGreen(brighter.pixel(10, 10)) - qGreen(asIs.pixel(10, 10))) <= 1);
+        Look eyes;
+        Look::Spotlight eyed = face;
+        eyed.light = 0;
+        eyed.eyeLight = 1;
+        eyes.spotlights.push_back(eyed);
+        const QImage withEyes = developed(flat, plain, 1.0, eyes);
+        CHECK(qGreen(withEyes.pixel(100 - 7, 75 - 5)) > qGreen(asIs.pixel(100, 75)) + 8);        // (an eye: a sixth of the face to the side, an eighth up)
+        CHECK(qAbs(qGreen(withEyes.pixel(100, 75 + 12)) - qGreen(asIs.pixel(100, 75 + 12))) <= 1);   // (the mouth: as it was)
+    }
     // vignette: the corners darker and the middle as it was; turned down, the corners lighter
     {
         Grid flat[3] = {Grid(64, 48, 0.2f), Grid(64, 48, 0.2f), Grid(64, 48, 0.2f)};
@@ -1456,9 +1490,12 @@ static void test_light()
     Grid dim[3] = {Grid(64, 64, 0.2f), Grid(64, 64, 0.25f), Grid(64, 64, 0.1f)};
     CHECK(std::fabs(baseGain(dim, Brightness::Fill) - 4.0) < 0.01);        // the brightest colour is brought to white
     QImage cameras(64, 64, QImage::Format_RGB888);
-    cameras.fill(QColor(188, 188, 188));           // 0.5 of full, as light
+    cameras.fill(QColor(188, 188, 188));
     Grid flat[3] = {Grid(64, 64, 0.25f), Grid(64, 64, 0.25f), Grid(64, 64, 0.25f)};
-    CHECK(std::fabs(baseGain(flat, Brightness::Camera, cameras) - 2.0) < 0.1);
+    // (brought to as bright as the camera's on the screen: developed, the grey comes out as the camera's 188)
+    const double gain = baseGain(flat, Brightness::Camera, cameras);
+    RawFrame frameless;
+    CHECK(qAbs(qGreen(developed(flat, frameless, gain, Look()).pixel(30, 30)) - 188) <= 2);
     CHECK(std::fabs(baseGain(flat, Brightness::Camera) - 4.0) < 0.01);     // no JPEG to match: filled
 }
 
@@ -1905,6 +1942,117 @@ static void test_window()
 
 // The lightbox's sliders, on a real (made) RAW file: A puts them out, moving one is kept
 // in the project, and C makes the cleaned JPEG with it.
+// Real photos with faces (BB_FACEPHOTOS names a folder of RAW files; skipped without it): the
+// lightbox finds their faces, a face is picked and lit, and pictures of it are kept (BB_SHOTS).
+// A JPEG adjusted: its sliders (no cleaning), and a Quick JPG of it with them on. Read as light and
+// developed with nothing done, it comes back as it was.
+static void test_adjust_jpeg()
+{
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/library/Pictures", file = path + "/JPEG/shot_0001.jpg";
+    Project::create(path);
+    QImage made(400, 300, QImage::Format_RGB888);
+    for (int y = 0; y < 300; ++y) {
+        for (int x = 0; x < 400; ++x)
+            made.setPixelColor(x, y, QColor(40 + x / 3, 60 + y / 3, 90));
+    }
+    CHECK(made.save(file, "JPEG", 95));
+    const QImage asSaved(file);
+    const CleanedLight light = pictureLight(file);
+    CHECK(!light.isNull() && light.srgb[0].w == 400);
+    const QImage again = developed(light.srgb, light.frame, light.gain, Look());
+    int worst = 0;
+    for (int y = 0; y < 300; y += 7) {
+        for (int x = 0; x < 400; x += 7)
+            worst = qMax(worst, qAbs(qGreen(again.pixel(x, y)) - qGreen(asSaved.pixel(x, y))));
+    }
+    CHECK(worst <= 2);
+    QWidget window;
+    window.resize(1200, 800);
+    Loader loader;
+    Toaster toaster(&window);
+    Lightbox box(&loader, &toaster, &window);
+    window.show();
+    Project project(path);
+    CHECK(project.load());
+    box.open(&project, project.files, 0);
+    CHECK_EQ(box.currentFile(), file);
+    auto *adjust = box.findChild<QPushButton *>("adjust");
+    Q_UNUSED(adjust);
+    key(&box, Qt::Key_A);
+    QWidget *panel = box.findChild<QWidget *>("adjust");
+    CHECK(panel && panel->isVisible());
+    CHECK(!box.findChild<QPushButton *>("clean")->isVisible());
+    CHECK(box.findChild<QLabel *>("cleanNote")->text().startsWith("You should really be shooting RAW"));
+    auto *exposure = box.findChild<QSlider *>("slider0");
+    exposure->setValue(50);         // a stop up
+    wait(1500);
+    CHECK_EQ(Project(path).look(file).exposure, 1.0);
+    key(&box, Qt::Key_J);
+    const QString exported = path + "/Exports/shot_0001.jpg";
+    CHECK(waitFor([&] { return QFile::exists(exported); }, 20000));
+    wait(300);
+    const QImage out(exported);
+    CHECK(out.size() == asSaved.size() && qGreen(out.pixel(200, 150)) > qGreen(asSaved.pixel(200, 150)) + 20);
+    box.shut();
+}
+
+static void test_faces()
+{
+    const QString from = qEnvironmentVariable("BB_FACEPHOTOS");
+    if (from.isEmpty()) {
+        std::printf("  (no BB_FACEPHOTOS: not run)\n");
+        return;
+    }
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/library/Faces";
+    Project::create(path);
+    const QStringList raws = QDir(from).entryList({"*.arw", "*.ARW", "*.cr2", "*.CR2", "*.dng", "*.nef"}, QDir::Files, QDir::Name);
+    for (const QString &name : raws)
+        QFile::copy(from + "/" + name, path + "/RAW/" + name);
+    QWidget window;
+    window.resize(1500, 950);
+    Loader loader;
+    Toaster toaster(&window);
+    Lightbox box(&loader, &toaster, &window);
+    window.show();
+    Project project(path);
+    CHECK(project.load());
+    for (int i = 0; i < project.files.size(); ++i) {
+        box.open(&project, project.files, i);
+        if (i == 0)
+            key(&box, Qt::Key_A);
+        const QString name = QFileInfo(project.files[i].filepath).completeBaseName();
+        // (the photo read small, and developed: the faces are looked for then)
+        waitFor([&] { QApplication::processEvents(); return box.spotCount() > 0; }, 20000);
+        wait(1500);
+        std::printf("  %s: %d face(s) found\n", qPrintable(name), box.spotCount());
+        shot(&window, qPrintable("faces-" + name + "-found"));
+        if (!box.spotCount())
+            continue;
+        // the first face picked: a click on each place of the photo till one picks it
+        auto *spotBox = box.findChild<QWidget *>("spotBox");
+        bool picked = false;
+        for (int y = 0; y < box.height() && !picked; y += 5) {
+            for (int x = 0; x < box.width() - 400 && !picked; x += 5) {
+                QMouseEvent press(QEvent::MouseButtonPress, QPoint(x, y), box.mapToGlobal(QPoint(x, y)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(&box, &press);
+                picked = spotBox->isVisible();
+            }
+        }
+        CHECK(picked);
+        box.findChild<QSlider *>("spot0")->setValue(80);    // its light up
+        box.findChild<QSlider *>("spot2")->setValue(100);   // its eyes' light up
+        box.findChild<QSlider *>("spot3")->setValue(80);    // its eyes' detail up
+        wait(3000);
+        shot(&window, qPrintable("faces-" + name + "-lit"));
+        const Look lit = Project(path).look(project.files[i].filepath);
+        CHECK(!lit.spotlights.empty());
+        if (!lit.spotlights.empty())
+            std::printf("  %s: face at %.3f, %.3f, %.3f across, lit\n", qPrintable(name), lit.spotlights[0].x, lit.spotlights[0].y, lit.spotlights[0].size);
+    }
+}
+
 static void test_adjust()
 {
     QTemporaryDir dir;
@@ -2037,6 +2185,70 @@ static void test_adjust()
         QApplication::sendEvent(&box, &press);
         CHECK(box.isOpen() && panel->isVisible());
     }
+    // a face (as if found) clicked: its spotlight is picked, its sliders on the left; one moved, the Look has it
+    {
+        Look::Spotlight found;
+        found.x = 0.3;
+        found.y = 0.4;
+        found.size = 0.15;
+        box.setFoundFaces({found});
+        CHECK_EQ(box.spotCount(), 1);
+        auto *spotBox = box.findChild<QWidget *>("spotBox");
+        CHECK(spotBox && !spotBox->isVisible());
+        const QRect photo = box.findChild<QWidget *>("adjust")->isVisible() ? QRect() : QRect();
+        Q_UNUSED(photo);
+        // (where the face is: the photo's own place of it)
+        const QPoint onIt = box.mapFromGlobal(box.mapToGlobal(QPoint(0, 0)));
+        Q_UNUSED(onIt);
+        bool picked = false;
+        for (int y = 0; y < box.height() && !picked; y += 6) {
+            for (int x = 0; x < box.width() && !picked; x += 6) {
+                QMouseEvent press(QEvent::MouseButtonPress, QPoint(x, y), box.mapToGlobal(QPoint(x, y)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(&box, &press);
+                picked = spotBox->isVisible();
+            }
+        }
+        CHECK(picked);
+        auto *spotLight = box.findChild<QSlider *>("spot0");
+        CHECK(spotLight);
+        spotLight->setValue(60);
+        wait(700);
+        const Look withSpot = Project(path).look(file);
+        CHECK(withSpot.spotlights.size() == 1 && std::fabs(withSpot.spotlights[0].light - 0.6) < 1e-9);
+        shot(&window, "9-spotlight");
+        spotLight->setValue(0);
+        wait(700);
+        CHECK(Project(path).look(file).spotlights.empty());
+        box.setFoundFaces({});
+    }
+    // side by side (S): the photo as it was on the left, made as bright as the edit (a stop up here);
+    // B shows it in place, as bright; Shift+B as the camera had it
+    {
+        auto *sideButton = box.findChild<QPushButton *>("compare");
+        auto *match = box.findChild<QCheckBox *>("matchLight");
+        auto *exposureNow = box.findChild<QSlider *>("slider0");
+        CHECK(sideButton && match && match->isChecked() && exposureNow);
+        exposureNow->setValue(50);
+        wait(800);
+        key(&box, Qt::Key_S);
+        CHECK(box.comparing() && sideButton->isChecked());
+        CHECK(waitFor([&] { QApplication::processEvents(); return !box.beforePicture().isNull() && box.beforeLook().exposure > 0.5; }, 20000));
+        shot(&window, "9-side-by-side");
+        match->setChecked(false);
+        CHECK(waitFor([&] { QApplication::processEvents(); return box.beforeLook().exposure == 0; }, 20000));
+        match->setChecked(true);
+        key(&box, Qt::Key_S);
+        CHECK(!box.comparing());
+        QKeyEvent shiftB(QEvent::KeyPress, Qt::Key_B, Qt::ShiftModifier);
+        QApplication::sendEvent(&box, &shiftB);
+        CHECK(waitFor([&] { QApplication::processEvents(); return box.beforeLook().exposure == 0 && !box.beforeLook().isCropped(); }, 20000));
+        key(&box, Qt::Key_B);
+        key(&box, Qt::Key_B);       // (back to the edit, and B again: as bright)
+        CHECK(waitFor([&] { QApplication::processEvents(); return box.beforeLook().exposure > 0.5; }, 20000));
+        key(&box, Qt::Key_B);
+        exposureNow->setValue(0);
+        wait(800);
+    }
     // the mixer in the panel: a band picked, its slider moved, and the Look has it for that band
     {
         auto *green = box.findChild<QPushButton *>("mixBand3");
@@ -2134,6 +2346,21 @@ static void test_adjust()
         CHECK(healed.heal[0].r == 0.005 && box.isOpen());
         shift(QEvent::MouseButtonPress, other, Qt::LeftButton, Qt::LeftButton);
         shift(QEvent::MouseMove, other + QPoint(20, 0), Qt::NoButton, Qt::LeftButton);
+        box.repaint();
+        shot(&window, "9-pentagram");
+        // (in a wide window, the guide down the left)
+        window.resize(1500, 900);
+        box.setGeometry(window.rect());
+        wait(300);
+        CHECK(box.findChild<QLabel *>("guide") && box.findChild<QLabel *>("guide")->isVisible());
+        shot(&window, "9-guide");
+        key(&box, Qt::Key_H);       // put away, and kept so
+        CHECK(!box.findChild<QLabel *>("guide")->isVisible() && !QSettings().value("show_guide", true).toBool());
+        key(&box, Qt::Key_H);
+        CHECK(box.findChild<QLabel *>("guide")->isVisible());
+        window.resize(1200, 800);
+        box.setGeometry(window.rect());
+        wait(300);
         shift(QEvent::MouseButtonRelease, other + QPoint(20, 0), Qt::LeftButton, Qt::NoButton);
         wait(800);
         healed = Project(path).look(file);
@@ -2371,6 +2598,8 @@ int main(int argc, char **argv)
         {"updater", test_updater},
         {"window", test_window},
         {"adjust", test_adjust},
+        {"adjust_jpeg", test_adjust_jpeg},
+        {"faces", test_faces},
     };
     for (const auto &t : tests) {
         if (!filter.isEmpty() && !t.first.contains(filter))

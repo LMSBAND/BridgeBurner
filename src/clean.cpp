@@ -1,4 +1,5 @@
 #include "clean.h"
+#include "config.h"
 #include "faces.h"
 #include "faces_model.h"
 
@@ -1332,6 +1333,8 @@ CleanedLight cleanLight(const QString &rawPath, Brightness brightness, const std
 
 QImage originalPicture(const QString &rawPath, double gain)
 {
+    if (!isRawExt(extOf(rawPath)))
+        return loadImage(rawPath);
     RawFile file(rawPath);
     Grid plain[3];
     if (!file.isOpen() || !file.linear(nullptr, plain))
@@ -1340,8 +1343,36 @@ QImage originalPicture(const QString &rawPath, double gain)
     return developed(plain, file.frame(), gain, Look());
 }
 
+CleanedLight pictureLight(const QString &path, int bound)
+{
+    CleanedLight result;
+    const QImage picture = loadImage(path, bound).convertToFormat(QImage::Format_RGB888);
+    if (picture.isNull()) {
+        result.error = QStringLiteral("The picture could not be read");
+        return result;
+    }
+    float undo[256];
+    for (int v = 0; v < 256; ++v) {
+        const float c = v / 255.0f;
+        undo[v] = c < 0.081f ? c / 4.5f : std::pow((c + 0.099f) / 1.099f, 1.0f / 0.45f);
+    }
+    for (Grid &g : result.srgb)
+        g = Grid(picture.width(), picture.height());
+    for (int y = 0; y < picture.height(); ++y) {
+        const uchar *line = picture.constScanLine(y);
+        for (int x = 0; x < picture.width(); ++x) {
+            for (int c = 0; c < 3; ++c)
+                result.srgb[c].at(y, x) = undo[line[3 * x + c]];
+        }
+    }
+    result.gain = 1;        // (as it was: the frame has no turn, the picture being upright already)
+    return result;
+}
+
 CleanedLight plainLight(const QString &rawPath, Brightness brightness)
 {
+    if (!isRawExt(extOf(rawPath)))
+        return pictureLight(rawPath);
     CleanedLight result;
     RawFile file(rawPath);
     Grid rgb[3];

@@ -24,6 +24,7 @@ struct Release {
     QString page;                       // where a person can download it
     QHash<QString, QString> files;      // each file's name, and where it is fetched from
     QHash<QString, qint64> sizes;
+    QHash<QString, QString> labels;     // what a file is shown as: "Bridge Burner 3.4.0 for Mac" (a release may carry an older version's Mac build)
 };
 Release parseRelease(const QByteArray &json);       // GitHub's answer to releases/latest
 

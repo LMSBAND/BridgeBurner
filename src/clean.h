@@ -135,6 +135,10 @@ QImage originalPicture(const QString &rawPath, double gain);
 // The file's light as it is, neither cleaned nor sharpened: for a picture of a file
 // that was not cleaned, with its Look. A few seconds.
 CleanedLight plainLight(const QString &rawPath, Brightness brightness = Brightness::Camera);
+// A picture that is not a RAW file (a JPEG...), as light: upright, its curve undone as developed()
+// puts it back on, so that developed with no Look it is the picture as it was. bound: no larger
+// than so many dots along its longer side (0: as it is).
+CleanedLight pictureLight(const QString &path, int bound = 0);
 
 // A cleaning takes every core. One that somebody is waiting for (the lightbox's)
 // comes before those that nobody is (the background's, see BackgroundCleaner):
