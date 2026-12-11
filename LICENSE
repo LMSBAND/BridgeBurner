@@ -1,0 +1,66 @@
+Bridge Burner
+Copyright (c) 2026 Bryan Leavelle
+
+Bridge Burner is licensed under the Anarchist Open-Source Commitment (AOSC)
+v0.4, whose text follows.
+
+What that covers: Bridge Burner's own source (the C++ program in src/, tests/
+and tools/, the packaging, and the earlier Python version in backend/ and
+frontend/), and the programs built from it. It does not cover the work of
+others that is shipped beside Bridge Burner or built into it (Qt, LibRaw in
+third_party/libraw and the rest, listed in THIRD-PARTY.md), which stays under
+its own licences. The "larger work" of section 3(a) does not take those in.
+
+--------------------------------------------------------------------------------
+
+The Anarchist Open-Source Commitment (AOSC) v0.4
+
+Preamble.
+
+This license is for those of us who would rather our ideas die than be stolen and sold without our permission. It is for those of us who know that creation is not something that magically happens when money is thrown at an idea: it happens in basements, at computers, with real personal sacrifices by those who make it.
+
+This software is a contribution to the commons. It is free — as in freedom, as in beer, as in speech — for people, cooperatives, small businesses, nonprofits, schools, researchers, and public agencies. It is not free for entities whose capital structure requires them to extract value from the commons to satisfy shareholders: those entities get no rights under this license at all, and may use the Software only by paying for a commercial license. This distinction is structural, not moral. A person and a publicly-traded corporation are not the same actor, even where the law pretends otherwise, and this license refuses that pretense.
+
+The commons is not free raw material. It is the accumulated labor of people who chose to share, and it belongs to the practice of sharing. When entities take from the commons at scale without contributing back, they are not participating in it. They are mining it. This license exists to preserve the difference.
+
+In any ambiguity, this license is to be read in favor of the commons and against enclosure.
+
+1. Grant. The copyright holder grants any Commons Recipient (Section 2.1) a perpetual, worldwide, royalty-free, non-exclusive license to use, copy, modify, distribute, and create derivative works of this Software. The copyright holder additionally grants any Commons Recipient a perpetual, worldwide, royalty-free, non-exclusive license under any patents the copyright holder holds or controls that would necessarily be infringed by use of the Software as provided. This patent grant terminates immediately if the Recipient initiates patent litigation alleging that the Software or any contribution to it infringes a patent.
+
+2. Recipient Classes.
+
+2.1 Commons Recipients. The grant in Section 1 is unconditional for any Recipient that is:
+(a) a natural person, including when working under contract or employment, in their individual capacity;
+(b) a cooperative, collective, mutual, or worker-owned enterprise;
+(c) a registered nonprofit, charity, or public-benefit organization;
+(d) an educational or research institution, public or private;
+(e) a government agency, public library, or municipal entity;
+(f) any for-profit entity that is not an Extractive Recipient under 2.2.
+
+For clarity: an individual working for or contracted by an Extractive Recipient remains a Commons Recipient for their personal work outside that engagement. Use of the Software in the course of that engagement, or on that entity's behalf, is the Extractive Recipient's use and is governed by Section 3. The Extractive classification attaches to the entity's use, not to the person.
+
+2.2 Extractive Recipients. A Recipient is Extractive if it is, or is majority-owned by, or majority-owns, or is under common control with, any entity that:
+(a) has securities listed or traded on any public securities exchange, anywhere in the world, including but not limited to NYSE, NASDAQ, LSE, TSE, HKEX, SSE, Euronext, and their successors;
+(b) has, in its most recent private funding round, been valued at or above one billion United States dollars (indexed to CPI from 2026);
+(c) manages assets, including client assets, exceeding ten billion United States dollars.
+
+Subsidiaries, affiliates, contractors acting on behalf of, and joint ventures materially involving an Extractive Recipient are themselves Extractive Recipients when using this Software in that capacity.
+
+3. Extractive Recipients: No Free License.
+(a) No grant. Section 1 grants nothing to an Extractive Recipient. An Extractive Recipient may not use, copy, modify, distribute, or create derivative works of this Software, or offer it as a network-accessible service, under this license, for any purpose, including internal, evaluation, research, or non-production use.
+(b) Commercial license required. An Extractive Recipient may do any of those things only under a separate, written, paid commercial license agreed with the copyright holder. The copyright holder is under no obligation to offer one, and may set its terms and fee as they see fit.
+(c) No free channel. An Extractive Recipient does not gain rights by obtaining the Software through a Commons Recipient, a contractor, an open-source distribution, a package repository, or any other intermediary. A Commons Recipient may not sublicense or transfer rights under this license to an Extractive Recipient.
+(d) Training and datasets. Use of the Software, or of any part of its source, to train, fine-tune, or evaluate a machine-learning model by or for an Extractive Recipient is use by an Extractive Recipient under this Section.
+
+4. Anti-Enclosure.
+(a) This license may not be revoked, superseded, or replaced for existing Recipients. The copyright holder may release future versions under other terms, but existing versions remain licensed under AOSC in perpetuity.
+(b) Contributions to this project may not be relicensed by any party, including the copyright holder, without unanimous consent of all contributors whose code remains in the work.
+(c) Contributions are accepted only under the Developer Certificate of Origin or equivalent non-assigning attestation. Contributor License Agreements assigning copyright to any single entity are incompatible with this license.
+
+5. Reclassification. A Recipient that qualifies as a Commons Recipient at the time it obtains this Software, and later becomes an Extractive Recipient — through acquisition, IPO, funding round, growth, or otherwise — has 180 days from the reclassifying event to either obtain a commercial license under Section 3(b) or cease use and distribution. Software already deployed under the Commons grant may continue running during the 180-day window.
+
+6. No Warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.
+
+7. Termination. Use by an Extractive Recipient without a commercial license under Section 3(b), or a failure to act under Section 5, is use without any license, and any rights that Recipient held terminate automatically. The rights of Commons Recipients are unaffected by any Extractive Recipient's violation.
+
+8. Interpretation. Where this license admits of more than one reading, the reading more favorable to the commons and less favorable to enclosure controls. This clause is a substantive term of the license and not merely a canon of construction.

@@ -2,6 +2,7 @@
 #include "cleaner.h"
 #include "apps.h"
 #include "clean.h"
+#include "surface.h"
 #include "faces.h"
 #include "config.h"
 #include "convert.h"
@@ -29,6 +30,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QElapsedTimer>
+#include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QWheelEvent>
 #include <QLabel>
@@ -1104,6 +1106,31 @@ static void test_clean()
     setCleanSideBySide(true);
     const QImage bright = QImage(made);
     CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error), made);       // (not cleaned now: as it is, with its Look)
+    // with a magnifying glass held on it: the same picture, but for a round piece that is larger
+    {
+        const QImage plainOne(made);
+        Project::Glass glass;
+        glass.x = 0.5;
+        glass.y = 0.5;
+        glass.wide = 0.15;
+        glass.from = plainOne.width() * 0.04;
+        CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error, nullptr, QString(), &glass), made);
+        const QImage withGlass(made);
+        CHECK(withGlass.size() == plainOne.size());
+        const auto differs = [&](double fx, double fy) {
+            int d = 0;
+            for (int dy = -6; dy <= 6; ++dy) {
+                for (int dx = -6; dx <= 6; ++dx) {
+                    const QRgb a = plainOne.pixel(int(fx * plainOne.width()) + dx, int(fy * plainOne.height()) + dy), b = withGlass.pixel(int(fx * plainOne.width()) + dx, int(fy * plainOne.height()) + dy);
+                    d += qAbs(qGreen(a) - qGreen(b)) > 12;
+                }
+            }
+            return d;
+        };
+        CHECK(differs(0.5 + 0.149, 0.5) > 5);       // (its rim, white)
+        CHECK(differs(0.9, 0.9) == 0);              // (away from it: as it was)
+        CHECK_EQ(p.quickJpg(path + "/RAW/made_0001.dng", &error), made);
+    }
     setCleanSideBySide(false);
     const QImage side(path + "/Exports/made_0001_sidebyside.jpg");
     CHECK(side.width() > 2 * w && side.width() < 2 * w + 40);
@@ -1264,6 +1291,61 @@ static void test_light()
     Look grey;
     grey.saturation = -1;
     CHECK_EQ(colourOf(developed(rgb, frame, 1.0, grey), loud), 0);
+    // a spot healed: a dark dot on an even slope is filled in from the picture beside it, and the rest is as it was
+    {
+        Grid rgb[3] = {Grid(200, 150), Grid(200, 150), Grid(200, 150)};
+        for (int y = 0; y < 150; ++y) {
+            for (int x = 0; x < 200; ++x) {
+                const bool dot = (x - 100) * (x - 100) + (y - 75) * (y - 75) <= 9;
+                for (Grid &g : rgb)
+                    g.at(y, x) = dot ? 0.02f : 0.2f + 0.001f * x;
+            }
+        }
+        RawFrame plain;
+        Look mend;
+        mend.heal.push_back(Look::Spot{0.5, 0.5, 0.03});
+        CHECK(!mend.isPlain());
+        const Look again = Look::fromJson(mend.toJson());
+        CHECK(again.heal.size() == 1 && again.heal[0].x == 0.5 && again.heal[0].r == 0.03);
+        const QImage dotted = developed(rgb, plain, 1.0, Look()), healed = developed(rgb, plain, 1.0, mend);
+        CHECK(qGreen(dotted.pixel(100, 75)) < qGreen(dotted.pixel(90, 75)) - 40);
+        CHECK(qAbs(qGreen(healed.pixel(100, 75)) - qGreen(dotted.pixel(92, 75))) <= 3);
+        CHECK(qAbs(qGreen(healed.pixel(30, 30)) - qGreen(dotted.pixel(30, 30))) <= 1);
+    }
+    // what was looked at, when and for how long in all: kept with the project
+    {
+        QTemporaryDir dir;
+        const QString at = dir.path() + "/library/Seen";
+        Project::create(at);
+        const Project p(at);
+        CHECK(p.looked().isEmpty());
+        CHECK(p.noteLooked("a_0001.jpg", 2.5) && p.noteLooked("b_0002.jpg", 9.0) && p.noteLooked("a_0001.jpg", 1.25));
+        const QHash<QString, Project::Looked> looked = p.looked();
+        CHECK_EQ(looked.size(), 2);
+        CHECK(std::fabs(looked.value("a_0001.jpg").seconds - 3.8) < 0.11 && looked.value("b_0002.jpg").seconds == 9.0);
+        CHECK(looked.value("a_0001.jpg").at >= looked.value("b_0002.jpg").at && !looked.value("a_0001.jpg").at.isEmpty());
+    }
+    // a control surface's talk: faders, touches, knobs and buttons taken out of MIDI as it comes, in pieces; and what is said back
+    {
+        SurfaceParser parser;
+        QVector<SurfaceEvent> got = parser.feed(QByteArray("\xE2\x00\x40", 3));        // the third fader, half way up
+        CHECK(got.size() == 1 && got[0].kind == SurfaceEvent::Fader && got[0].strip == 2 && got[0].value == 8192);
+        got = parser.feed(QByteArray("\x7F\x7F", 2));                                   // (the same again, its status left out: all the way)
+        CHECK(got.size() == 1 && got[0].strip == 2 && got[0].value == 16383);
+        got = parser.feed(QByteArray("\x90\x6A", 2));
+        CHECK(got.isEmpty());                                                           // (half a message)
+        got = parser.feed(QByteArray("\x7F\x90\x6A\x00", 4));                           // touched, and let go
+        CHECK(got.size() == 2 && got[0].kind == SurfaceEvent::Touch && got[0].strip == 2 && got[0].value == 1 && got[1].value == 0);
+        got = parser.feed(QByteArray("\xB0\x11\x03\xB0\x11\x42", 6));                 // the second knob: three clicks one way, two the other
+        CHECK(got.size() == 2 && got[0].kind == SurfaceEvent::Knob && got[0].strip == 1 && got[0].value == 3 && got[1].value == -2);
+        got = parser.feed(QByteArray("\xF0\x00\x00\x66\x14\x01\xF7\x90\x2F\x7F", 10));  // (something of itself, passed over) and bank right
+        CHECK(got.size() == 1 && got[0].kind == SurfaceEvent::Button && got[0].strip == Surface::BankRight && got[0].value == 1);
+        got = parser.feed(QByteArray("\xB0\x3C\x01\xB0\x3C\x41", 6));                 // the wheel: a click on, a click back
+        CHECK(got.size() == 2 && got[0].kind == SurfaceEvent::Jog && got[0].value == 1 && got[1].value == -1);
+        CHECK_EQ(surfaceFader(3, 8192), QByteArray("\xE3\x00\x40", 3));
+        CHECK_EQ(surfaceText(1, 2, "Shadows!"), QByteArray("\xF0\x00\x00\x66\x14\x12\x46Shadows\xF7", 15));
+        CHECK_EQ(surfaceText(0, 0, "Hi").size(), 15);
+    }
     // the black and white points, and the crop: kept with the Look; a crop to nothing is none
     {
         Look kept;
@@ -1286,6 +1368,35 @@ static void test_light()
         bright.whites = 1;
         CHECK(qGreen(developed(flat, plain, 1.0, dark).pixel(5, 5)) < qGreen(whole.pixel(5, 5)));
         CHECK(qGreen(developed(flat, plain, 1.0, bright).pixel(5, 5)) > qGreen(whole.pixel(5, 5)));
+    }
+    // the mixer: a band's colour is turned, made more or less of, raised or lowered; the other bands and grey are left
+    {
+        const auto one = [](float r, float g, float b, const Look &look) {
+            Grid rgb[3] = {Grid(4, 4, r), Grid(4, 4, g), Grid(4, 4, b)};
+            RawFrame plain;
+            return developed(rgb, plain, 1.0, look).pixel(1, 1);
+        };
+        Look noGreen;
+        noGreen.mix[3][1] = -1;         // green: none of its colour
+        CHECK(noGreen.isMixed() && !noGreen.isPlain());
+        const Look again = Look::fromJson(noGreen.toJson());
+        CHECK(again.mix[3][1] == -1 && again.mix[0][1] == 0 && again.isMixed());
+        const QRgb green = one(0.1f, 0.4f, 0.1f, noGreen), red = one(0.4f, 0.1f, 0.1f, noGreen), redAsIs = one(0.4f, 0.1f, 0.1f, Look());
+        CHECK(qAbs(qRed(green) - qGreen(green)) <= 2 && qAbs(qBlue(green) - qGreen(green)) <= 2);     // (grey now)
+        CHECK(qAbs(qRed(red) - qRed(redAsIs)) <= 1 && qAbs(qGreen(red) - qGreen(redAsIs)) <= 1);
+        Look turned, lit;
+        turned.mix[0][0] = 1;           // red: turned toward orange
+        lit.mix[0][2] = 1;              // red: a stop up
+        const QRgb orange = one(0.4f, 0.1f, 0.1f, turned), bright = one(0.4f, 0.1f, 0.1f, lit);
+        CHECK(qGreen(orange) > qGreen(redAsIs) + 10 && qBlue(orange) <= qBlue(redAsIs) + 2);
+        CHECK(qRed(bright) > qRed(redAsIs) + 20);
+        Look apart;
+        apart.mix[0][3] = 1;            // red: its lights and darks pushed apart
+        CHECK(Look::fromJson(apart.toJson()).mix[0][3] == 1);
+        CHECK(qRed(one(0.8f, 0.2f, 0.2f, apart)) > qRed(one(0.8f, 0.2f, 0.2f, Look())));
+        CHECK(qRed(one(0.08f, 0.02f, 0.02f, apart)) < qRed(one(0.08f, 0.02f, 0.02f, Look())));
+        const QRgb grey = one(0.3f, 0.3f, 0.3f, lit), greyAsIs = one(0.3f, 0.3f, 0.3f, Look());
+        CHECK(qAbs(qRed(grey) - qRed(greyAsIs)) <= 1);
     }
     // film: what is bright rolls off instead of clipping and leans warm, what is dark leans cool; turned down, the other way
     {
@@ -1850,7 +1961,7 @@ static void test_adjust()
         CHECK(box.showsClipping() && clip->isChecked());
         wait(300);
         shot(&window, "9-clipping");
-        // (in a window tall enough for it the meter is at the top of the panel; in a short one it gives way)
+        // (the meter is at the top of the panel; in a window too short for all of the panel it gives way)
         auto *meter = box.findChild<QWidget *>("histogram");
         CHECK(meter && !meter->isVisible());
         window.resize(1200, 1000);
@@ -1863,6 +1974,130 @@ static void test_adjust()
         wait(300);
         key(&box, Qt::Key_L);
         CHECK(!box.showsClipping() && !clip->isChecked());
+    }
+    // while the sliders are out, a click beside the photo does not put the lightbox away
+    {
+        const QPoint beside(100, 300);
+        QMouseEvent press(QEvent::MouseButtonPress, beside, box.mapToGlobal(beside), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&box, &press);
+        CHECK(box.isOpen() && panel->isVisible());
+    }
+    // the mixer in the panel: a band picked, its slider moved, and the Look has it for that band
+    {
+        auto *green = box.findChild<QPushButton *>("mixBand3");
+        auto *colourOfIt = box.findChild<QSlider *>("mix1");
+        CHECK(green && colourOfIt);
+        green->click();
+        colourOfIt->setValue(-60);
+        wait(700);
+        const Look mixed = Project(path).look(file);
+        CHECK(std::fabs(mixed.mix[3][1] + 0.6) < 1e-9 && mixed.mix[0][1] == 0);
+        CHECK(box.findChild<QSlider *>("mix3"));        // (and its contrast)
+        CHECK(!green->text().isEmpty());
+        box.findChild<QPushButton *>("mixBand0")->click();
+        CHECK_EQ(colourOfIt->value(), 0);       // (red asks for nothing)
+        green->click();
+        CHECK_EQ(colourOfIt->value(), -60);
+        shot(&window, "9-mixer");
+        colourOfIt->setValue(0);
+        wait(700);
+        CHECK(!Project(path).look(file).isMixed());
+    }
+    // each photo's own way back: Ctrl+Z undoes its last change, Ctrl+Shift+Z does it again; kept while another photo is seen to
+    {
+        auto *tint = box.findChild<QSlider *>("slider9");
+        CHECK(tint);
+        const int was = tint->value();
+        const auto chord = [&](int k, Qt::KeyboardModifiers with) {
+            QKeyEvent press(QEvent::KeyPress, k, with);
+            QApplication::sendEvent(&box, &press);
+        };
+        tint->setValue(30);
+        wait(600);
+        tint->setValue(-45);
+        wait(600);
+        chord(Qt::Key_Z, Qt::ControlModifier);
+        CHECK_EQ(tint->value(), 30);
+        CHECK(!box.magnifying());
+        chord(Qt::Key_Z, Qt::ControlModifier);
+        CHECK_EQ(tint->value(), was);
+        chord(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        CHECK_EQ(tint->value(), 30);
+        chord(Qt::Key_Y, Qt::ControlModifier);
+        CHECK_EQ(tint->value(), -45);
+        wait(300);
+        CHECK(std::fabs(Project(path).look(file).tint + 0.45) < 1e-9);
+        tint->setValue(was);
+        wait(600);
+    }
+    // the settings last made on another photo, stepped back to: on this one's sliders, and forward again to its own
+    {
+        Look other;
+        other.contrast = 0.4;
+        other.film = 0.5;
+        CHECK(Project(path).setLook(path + "/RAW/other_0002.arw", other));
+        const QVector<QPair<QString, Look>> recent = Project(path).recentLooks();
+        CHECK(!recent.isEmpty() && recent.first().first == "other_0002.arw" && recent.first().second.film == 0.5);
+        key(&box, Qt::Key_A);
+        key(&box, Qt::Key_A);       // (the panel put away and out again: the list is read then)
+        auto *back = box.findChild<QPushButton *>("recentBack");
+        auto *forth = box.findChild<QPushButton *>("recentForth");
+        auto *named = box.findChild<QLabel *>("recentName");
+        auto *contrast = box.findChild<QSlider *>("slider1");
+        CHECK(back && forth && named && contrast && back->isEnabled() && !forth->isEnabled());
+        const int was = contrast->value();
+        back->click();
+        CHECK_EQ(contrast->value(), 40);
+        CHECK_EQ(named->text(), QString("as other_0002"));
+        CHECK(forth->isEnabled());
+        forth->click();
+        CHECK_EQ(contrast->value(), was);
+        wait(700);
+        // in the other orders: this session's only. other_0002's settings were put on this photo once, so it is there
+        auto *order = box.findChild<QPushButton *>("recentOrder");
+        CHECK(order && order->text() == "Latest");
+        order->click();
+        CHECK_EQ(order->text(), QString("Most used"));
+        CHECK(back->isEnabled());
+        order->click();
+        CHECK_EQ(order->text(), QString("This session"));
+        order->click();
+        CHECK(Project(path).setLook(path + "/RAW/other_0002.arw", Look()));
+    }
+    // Shift and a click heals the spot there; Shift and a circle drawn round it, one that size; a right click takes one off
+    {
+        const QPoint spot(box.width() / 2 - 150, box.height() / 2 - 60), other(box.width() / 2 - 60, box.height() / 2 + 40);
+        const auto shift = [&](QEvent::Type type, const QPoint &at, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent e(type, at, box.mapToGlobal(at), button, held, Qt::ShiftModifier);
+            QApplication::sendEvent(&box, &e);
+        };
+        shift(QEvent::MouseButtonPress, spot, Qt::LeftButton, Qt::LeftButton);
+        shift(QEvent::MouseButtonRelease, spot, Qt::LeftButton, Qt::NoButton);
+        wait(800);
+        Look healed = Project(path).look(file);
+        CHECK_EQ(int(healed.heal.size()), 1);
+        CHECK(healed.heal[0].r == 0.005 && box.isOpen());
+        shift(QEvent::MouseButtonPress, other, Qt::LeftButton, Qt::LeftButton);
+        shift(QEvent::MouseMove, other + QPoint(20, 0), Qt::NoButton, Qt::LeftButton);
+        shift(QEvent::MouseButtonRelease, other + QPoint(20, 0), Qt::LeftButton, Qt::NoButton);
+        wait(800);
+        healed = Project(path).look(file);
+        CHECK_EQ(int(healed.heal.size()), 2);
+        CHECK(healed.heal[1].r > 0.02);         // (20 of the photo's some 500 dots across)
+        // a right click heals too, at the usual size; with Shift, on a healed spot, it takes that one off
+        const QPoint third(box.width() / 2 - 220, box.height() / 2 + 60);
+        QContextMenuEvent zap(QContextMenuEvent::Mouse, third, box.mapToGlobal(third));
+        QApplication::sendEvent(&box, &zap);
+        wait(800);
+        healed = Project(path).look(file);
+        CHECK_EQ(int(healed.heal.size()), 3);
+        CHECK(healed.heal[2].r == 0.005);
+        for (const QPoint &at : {spot, other, third}) {
+            QContextMenuEvent off(QContextMenuEvent::Mouse, at, box.mapToGlobal(at), Qt::ShiftModifier);
+            QApplication::sendEvent(&box, &off);
+        }
+        wait(800);
+        CHECK(Project(path).look(file).heal.empty());
     }
     // R: cropping. The whole photo with the kept part marked; a drag marks another, which is kept with the Look.
     {

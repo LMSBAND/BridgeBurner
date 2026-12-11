@@ -15,6 +15,9 @@
 
 #include "project.h"
 
+#include "light.h"
+
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QPixmap>
@@ -32,6 +35,7 @@ class QTimer;
 
 namespace bb {
 
+class Surface;          // a control surface, if one is plugged in: the sliders on its faders
 class Histogram;        // the meter in the sliders' panel: how the shown picture's light is spread
 class Loader;
 class Toaster;
@@ -45,6 +49,8 @@ public:
     Lightbox(Loader *loader, Toaster *toaster, QWidget *parent);
     void open(Project *project, const QVector<FileInfo> &files, int index);
     void shut();
+    void setSurface(Surface *surface);
+    void surfaceRefresh() { surfaceShow(); }    // (it was had again: its faders and screen put as the sliders are)  // a control surface, the window's: the sliders go on its faders while they are out
     bool isOpen() const { return isVisible(); }
     void reload();      // the photo again: it may have been edited in darktable meanwhile
     QString currentFile() const { return m_files.value(m_index).filepath; }
@@ -137,6 +143,46 @@ private:
     QPushButton *m_cropButton;
     bool m_cropping = false;
     double m_crop[4] = {0, 0, 1, 1};    // the shown file's crop, as its Look has it
+    std::vector<Look::Spot> m_heal;     // ...and its healed spots
+    double m_mix[Look::Bands][4] = {};  // ...and its mixer
+    int m_mixBand = 0;                  // the band the mixer's three sliders are now for
+    Surface *m_surface = nullptr;
+    int m_bank = 0;                     // which eight of the sliders are on its faders: the light's (0), or the colour's and the mixer's (1)
+    QSlider *surfaceSlider(int strip) const;    // the slider on a fader now (null: none)
+    void surfaceShow(int only = -1);    // the faders moved to where the sliders are, and its screen written (only: one strip)
+    void surfaceOn(bool on);
+    QPushButton *m_mixBands[Look::Bands] = {};
+    QSlider *m_mixSliders[4] = {};
+    QLabel *m_mixValues[4] = {};
+    void mixBand(int band);             // another band picked: the three sliders show what it has
+    void mixState();                    // the bands that ask for something are marked
+    QVector<QPair<QString, Look>> m_recent;     // the settings last made on other photos, the latest first
+    int m_recentAt = -1;                // which of them the sliders now have (-1: this photo's own)
+    Look m_own;                         // ...this photo's own, as they were when it was come to
+    QPushButton *m_recentBack, *m_recentForth, *m_recentOrder;
+    int m_recentHow = 0;                // the order they are stepped through: 0 the latest changed (ever), 1 the most used this session, 2 the latest used this session
+    QHash<QString, int> m_usedTimes;    // this session: how often each photo's settings were made or put on another
+    QHash<QString, qint64> m_usedLast;  // ...and when last
+    void used(const QString &name);
+    void recentFill();                  // the list, for the shown photo, in the order picked
+    QLabel *m_recentName;
+    void recent(int by);                // the sliders set as the next (or the one before) of them has them
+    void recentState();
+    // Each photo's own way back, for as long as the program is open: the settings it has had here, one after another.
+    struct Past {
+        QVector<Look> looks;
+        int at = -1;            // which of them it has now
+    };
+    QHash<QString, Past> m_past;
+    bool m_stepping = false;    // (a step back or forward is being made: it is not itself remembered)
+    void remember(const QString &file, const Look &look);
+    void stepBack(int by);      // undo (1) and redo (-1), of the shown photo's settings
+    QPointF pictureShare(const QPoint &at, bool *onIt) const;   // where in the shown picture a place of the lightbox is (0 to 1), through the glass if it is under it
+    void healAt(const QPoint &at, double radius);       // a spot healed there (radius: in the lightbox's own dots; 0: the usual size)
+    bool unhealAt(const QPoint &at);    // the healed spot there, if there is one, taken off
+    bool m_healDrawing = false;         // a circle is being drawn round a spot (Shift, and a drag)
+    QPoint m_healFrom, m_healTo;
+    void keyReleaseEvent(QKeyEvent *event) override;
     enum { NoDrag, NewCrop, MoveCrop, ResizeCrop };
     enum { Left = 1, Right = 2, Top = 4, Bottom = 8 };
     int m_cropDrag = NoDrag;            // what the mouse is doing to the crop
@@ -166,6 +212,9 @@ private:
     QLabel *m_cleanNote;                        // how the cleaning is getting on
     std::shared_ptr<CleanedLight> m_cleaned;    // the shown RAW file cleaned and sharpened, whole, once that is done
     QString m_cleanOf;                          // the file that is being cleaned, or was
+    QString m_lookedAt;                         // the photo being looked at (as the project names it), and since when
+    QElapsedTimer m_lookedFor;
+    void noteLooked();                          // ...written down, when another is turned to or the lightbox is put away
     std::shared_ptr<std::atomic_bool> m_cleanStop;
     bool m_saveWhenClean = false;               // a Quick JPG was asked for while it was still being cleaned
     QString m_exportAs;                         // ...and where it was said to go (asked once, when it was asked for)

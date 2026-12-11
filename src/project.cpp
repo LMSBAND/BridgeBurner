@@ -3,6 +3,9 @@
 #include "clean.h"
 #include "images.h"
 
+#include <cmath>
+#include <QPainterPath>
+#include <QDateTime>
 #include <QRegularExpression>
 #include <QPainter>
 
@@ -380,8 +383,9 @@ QString Project::quickJpgPath(const QString &filepath, bool another) const
     }
 }
 
-QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held, const QString &as) const
+QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held, const QString &as, const Glass *held2) const
 {
+    const Glass glass = held2 ? *held2 : Glass();
     const QString out = as.isEmpty() ? quickJpgPath(filepath) : as, stem = out.left(out.size() - 4);
     if (!isRawExt(extOf(filepath)))
         return exportFullJpeg(filepath, out, error) ? out : QString();
@@ -394,7 +398,7 @@ QString Project::quickJpg(const QString &filepath, QString *error, const Cleaned
         if (!read.isNull())
             light = &read;
     }
-    if (!light && (!how.isPlain() || findDarktableCli().isEmpty())) {
+    if (!light && (!how.isPlain() || glass.wide > 0 || findDarktableCli().isEmpty())) {
         read = plainLight(filepath, cleanBrightness());             // not cleaned: as it is, with its Look
         if (read.isNull()) {
             if (error)
@@ -406,7 +410,25 @@ QString Project::quickJpg(const QString &filepath, QString *error, const Cleaned
     if (!light)
         return exportFullJpeg(filepath, out, error) ? out : QString();
 
-    const QImage picture = developed(light->srgb, light->frame, light->gain, how);
+    QImage picture = developed(light->srgb, light->frame, light->gain, how);
+    if (glass.wide > 0 && glass.from > 0 && !picture.isNull()) {
+        // The magnifying glass as it was held: a round piece of the picture, larger, where it was.
+        const QImage whole = picture;
+        const double cx = glass.x * whole.width(), cy = glass.y * whole.height(), out = glass.wide * whole.width();
+        const QRectF where(cx - out, cy - out, 2 * out, 2 * out), what(cx - glass.from, cy - glass.from, 2 * glass.from, 2 * glass.from);
+        QPainter p(&picture);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        QPainterPath round;
+        round.addEllipse(where);
+        p.setClipPath(round);
+        p.fillRect(where, Qt::black);
+        p.drawImage(where, whole, what);
+        p.setClipping(false);
+        p.setPen(QPen(Qt::white, qMax(2.0, whole.width() / 700.0)));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(where);
+    }
     bool ok = saveJpeg(picture, out, 95);
     if (ok && cleanSideBySide()) {
         // the original on the left, a thin gap, the picture as it now is on the right
@@ -465,15 +487,61 @@ Look Project::look(const QString &filepath) const
     return Look::fromJson(loadMetadata(m_path).value("looks").toObject().value(QFileInfo(filepath).fileName()).toObject());
 }
 
+QVector<QPair<QString, Look>> Project::recentLooks() const
+{
+    const QJsonObject all = loadMetadata(m_path), looks = all.value("looks").toObject(), times = all.value("look_times").toObject();
+    QVector<QPair<QString, QString>> order;     // when, and whose
+    for (auto it = looks.begin(); it != looks.end(); ++it)
+        order.append({times.value(it.key()).toString(), it.key()});
+    std::sort(order.begin(), order.end(), [](const QPair<QString, QString> &a, const QPair<QString, QString> &b) { return a.first > b.first; });
+    QVector<QPair<QString, Look>> out;
+    for (const auto &each : order)
+        out.append({each.second, Look::fromJson(looks.value(each.second).toObject())});
+    return out;
+}
+
+bool Project::noteLooked(const QString &filename, double seconds) const
+{
+    QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now)
+    QJsonObject all = fresh.value("looked").toObject();
+    QJsonObject one = all.value(filename).toObject();
+    one["at"] = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    one["seconds"] = std::round((one.value("seconds").toDouble() + seconds) * 10) / 10;
+    all[filename] = one;
+    fresh["looked"] = all;
+    return saveMetadata(m_path, fresh);
+}
+
+QHash<QString, Project::Looked> Project::looked() const
+{
+    QHash<QString, Looked> out;
+    const QJsonObject all = loadMetadata(m_path).value("looked").toObject();
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        const QJsonObject one = it.value().toObject();
+        out.insert(it.key(), Looked{one.value("at").toString(), one.value("seconds").toDouble()});
+    }
+    return out;
+}
+
 bool Project::setLook(const QString &filepath, const Look &look) const
 {
     QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now)
     QJsonObject looks = fresh.value("looks").toObject();
     const QString name = QFileInfo(filepath).fileName();
-    if (look.isPlain())
+    // (when each was last changed is kept beside them: the lightbox steps back through the latest)
+    QJsonObject times = fresh.value("look_times").toObject();
+    if (look.isPlain()) {
         looks.remove(name);
-    else
+        times.remove(name);
+    } else {
+        if (looks.value(name).toObject() != look.toJson())
+            times[name] = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
         looks[name] = look.toJson();
+    }
+    if (times.isEmpty())
+        fresh.remove("look_times");
+    else
+        fresh["look_times"] = times;
     if (looks.isEmpty())
         fresh.remove("looks");
     else

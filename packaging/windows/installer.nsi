@@ -30,6 +30,8 @@ ManifestDPIAware true
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\bridgeburner.exe"
   Delete "$INSTDIR\THIRD-PARTY.txt"
+  Delete "$INSTDIR\LICENSE.txt"
+  RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 !macroend

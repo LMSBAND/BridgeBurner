@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "surface.h"
 
 #include "cleaner.h"
 
@@ -9,6 +10,10 @@
 #include "updater.h"
 #include "widgets.h"
 
+#include <QApplication>
+#include <QKeyEvent>
+#include <QGuiApplication>
+#include <QAbstractItemView>
 #include <QSettings>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -105,6 +110,12 @@ public:
         p->setPen(QPen(QColor(f.culled ? QString::fromLatin1(colour::danger) : f.kept ? QString::fromLatin1(colour::lime)
                               : hover ? scheme().accent : scheme().bar), 3));
         p->drawRect(cell.adjusted(1, 1, -2, -2));
+        // (the one a control surface's wheel has come to: ringed)
+        const auto *view = qobject_cast<const QAbstractItemView *>(option.widget);
+        if (view && view->currentIndex() == index) {
+            p->setPen(QPen(QColor(scheme().mark), 3));
+            p->drawRect(cell.adjusted(-2, -2, 1, 1));
+        }
 
         const QRect picture(cell.x() + 10, cell.y() + 10, cell.width() - 20, cell.height() - 46);
         const bool video = f.type == FileType::Video;
@@ -214,6 +225,8 @@ void ProjectsPage::reload()
     const QString library = libraryPath();
     m_library->setText(QDir::toNativeSeparators(library));
     m_flow->clear();
+    m_cardList.clear();
+    m_picked = -1;
     const bool there = QFileInfo(library).isDir();
     const QVector<ProjectSummary> projects = there ? Project::list(library) : QVector<ProjectSummary>();
     for (const ProjectSummary &project : projects) {
@@ -249,11 +262,31 @@ void ProjectsPage::reload()
         box->addWidget(notes);
         box->addStretch();
         m_flow->addWidget(card);
+        m_cardList.append(card);
     }
     m_empty->setText(!there ? tr("The library folder is not there:\n%1\n\nIs its drive plugged in? Settings says where the library is.").arg(QDir::toNativeSeparators(library))
                             : tr("No projects found\n\nImport makes one."));
     m_empty->setVisible(projects.isEmpty());
     m_cards->parentWidget()->parentWidget()->setVisible(!projects.isEmpty());
+}
+
+void ProjectsPage::roll(int by)
+{
+    if (m_cardList.isEmpty())
+        return;
+    if (m_picked >= 0 && m_picked < m_cardList.size())
+        m_cardList[m_picked]->setStyleSheet(QString());
+    m_picked = m_picked < 0 ? (by > 0 ? 0 : m_cardList.size() - 1) : (m_picked + (by > 0 ? 1 : -1) + m_cardList.size()) % m_cardList.size();
+    QWidget *card = m_cardList[m_picked];
+    card->setStyleSheet(QStringLiteral("QFrame[role=\"card\"] { border: 3px solid %1; }").arg(scheme().mark));
+    if (auto *scroll = qobject_cast<QScrollArea *>(m_cards->parentWidget()->parentWidget()))
+        scroll->ensureWidgetVisible(card);
+}
+
+void ProjectsPage::openPicked()
+{
+    if (m_picked >= 0 && m_picked < m_cardList.size())
+        emit opened(m_cardList[m_picked]->property("path").toString());
 }
 
 bool ProjectsPage::eventFilter(QObject *watched, QEvent *event)
@@ -494,7 +527,7 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     m_tabs->setExclusive(true);
     m_exportsTab = nullptr;
     const QVector<QPair<QString, QString>> names = {{"all", tr("All")}, {"unassigned", tr("Unassigned")}, {"kept", tr("Kept")}, {"culled", tr("Culled")},
-                                                    {"image", tr("Images")}, {"raw", tr("RAW")}, {"video", tr("Video")}, {"exports", tr("Exports")}};
+                                                    {"image", tr("Images")}, {"raw", tr("RAW")}, {"video", tr("Video")}, {"exports", tr("Exports")}, {"looked", tr("Looked At")}};
     for (const auto &name : names) {
         QPushButton *tab = button(name.second, "tab");
         tab->setCheckable(true);
@@ -616,11 +649,38 @@ void DetailPage::refresh()
     show();
 }
 
+void DetailPage::roll(int by)
+{
+    const int rows = m_model->rowCount();
+    if (rows <= 0)
+        return;
+    const QModelIndex now = m_grid->currentIndex();
+    const int to = !now.isValid() ? (by > 0 ? 0 : rows - 1) : qBound(0, now.row() + (by > 0 ? 1 : -1), rows - 1);
+    const QModelIndex next = m_model->index(to, 0);
+    m_grid->setCurrentIndex(next);
+    m_grid->scrollTo(next);
+    m_grid->viewport()->update();
+}
+
+void DetailPage::openPicked()
+{
+    if (m_grid->currentIndex().isValid())
+        emit m_grid->opened(m_grid->currentIndex().row());
+}
+
 void DetailPage::setFilter(const QString &filter)
 {
+    // Looked At, asked for while it is up: the other order (the ones looked at longest first; then the latest first again).
+    m_lookedLongest = filter == "looked" && m_filter == "looked" && !m_lookedLongest;
     m_filter = filter;
-    for (QAbstractButton *tab : m_tabs->buttons())
-        tab->setChecked(tab->property("filter").toString() == filter);
+    for (QAbstractButton *tab : m_tabs->buttons()) {
+        const bool it = tab->property("filter").toString() == filter;
+        tab->setChecked(it);
+        if (tab->property("filter").toString() == "looked") {
+            tab->setText(!it ? tr("Looked At") : m_lookedLongest ? tr("Looked At: longest") : tr("Looked At: latest"));
+            tab->setToolTip(tr("The photos you have looked at in the lightbox, the latest first. Click again for the ones you looked at longest."));
+        }
+    }
     show();
 }
 
@@ -629,6 +689,20 @@ void DetailPage::show()
     QVector<FileInfo> files;
     if (m_filter == "exports") {
         files = m_project.exports;
+    } else if (m_filter == "looked") {
+        // what was looked at in the lightbox (exports too): the latest first, or the longest
+        const QHash<QString, Project::Looked> looked = m_project.looked();
+        for (const QVector<FileInfo> *some : {&m_project.files, &m_project.exports}) {
+            for (const FileInfo &f : *some) {
+                if (looked.contains(f.filename))
+                    files.append(f);
+            }
+        }
+        const bool longest = m_lookedLongest;
+        std::stable_sort(files.begin(), files.end(), [&](const FileInfo &a, const FileInfo &b) {
+            const Project::Looked x = looked.value(a.filename), y = looked.value(b.filename);
+            return longest ? x.seconds > y.seconds : x.at > y.at;
+        });
     } else {
         for (const FileInfo &f : m_project.files) {
             const bool in = m_filter == "all" || (m_filter == "unassigned" && !f.culled && !f.kept) || (m_filter == "kept" && f.kept)
@@ -1003,6 +1077,59 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     });
 
     m_lightbox = new Lightbox(m_loader, m_toaster, central);
+    // A control surface, if there is one: the lightbox's sliders on its faders; and its wheel
+    // rolls through what is listed here, Play opens the one it has come to, Stop goes back.
+    // It is had only while this window is the one in use: another program may want it.
+    m_surface = new Surface(this);
+    m_lightbox->setSurface(m_surface);
+    connect(m_surface, &Surface::wheelTurned, this, [this](int clicks) {
+        if (m_lightbox->isOpen())
+            return;
+        if (m_stack->currentWidget() == m_detail)
+            m_detail->roll(clicks);
+        else if (m_stack->currentWidget() == m_projects)
+            m_projects->roll(clicks);
+    });
+    connect(m_surface, &Surface::buttonPressed, this, [this](int note) {
+        if (m_lightbox->isOpen())
+            return;
+        if (note == Surface::Play || note == Surface::Enter || note == Surface::Record) {
+            if (m_stack->currentWidget() == m_detail) {
+                m_detail->openPicked();
+                // Record: straight into adjusting it
+                if (note == Surface::Record && m_lightbox->isOpen()) {
+                    QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier);
+                    QApplication::sendEvent(m_lightbox, &press);
+                }
+            } else if (m_stack->currentWidget() == m_projects) {
+                m_projects->openPicked();
+            }
+        } else if (note == Surface::Stop && m_stack->currentWidget() == m_detail) {
+            showView("projects");
+        }
+    });
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && m_surface->open())
+            m_lightbox->surfaceRefresh();
+        else if (state == Qt::ApplicationInactive)
+            m_surface->close();
+    });
+    QTimer::singleShot(0, this, [this] { m_surface->open(); });
+    // Enter: the photo (or project) the wheel has come to, opened. (In the lightbox, Enter is still its own.)
+    for (const int k : {int(Qt::Key_Return), int(Qt::Key_Enter)}) {
+        auto *enter = new QShortcut(QKeySequence(k), this);
+        enter->setContext(Qt::WindowShortcut);
+        connect(enter, &QShortcut::activated, this, [this, k] {
+            if (m_lightbox->isOpen()) {
+                QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier);
+                QApplication::sendEvent(m_lightbox, &press);
+            } else if (m_stack->currentWidget() == m_detail) {
+                m_detail->openPicked();
+            } else if (m_stack->currentWidget() == m_projects) {
+                m_projects->openPicked();
+            }
+        });
+    }
     m_projects = new ProjectsPage(m_toaster);
     m_detail = new DetailPage(m_loader, m_toaster, m_lightbox);
     m_import = new ImportPage(m_loader, m_toaster);

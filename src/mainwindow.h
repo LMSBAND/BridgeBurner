@@ -39,6 +39,8 @@ public:
     explicit ProjectsPage(Toaster *toaster, QWidget *parent = nullptr);
     void reload();
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void roll(int by);          // the next project picked (or the one before): a control surface's wheel
+    void openPicked();
 
 signals:
     void opened(const QString &path);
@@ -47,6 +49,8 @@ private:
     void remove(const QString &name, const QString &path);
     Toaster *m_toaster;
     QLabel *m_library, *m_empty;
+    QVector<QWidget *> m_cardList;
+    int m_picked = -1;
     QWidget *m_cards;
     FlowLayout *m_flow;
 };
@@ -104,6 +108,8 @@ public:
     void refresh();         // from the folder again: files may have been edited elsewhere
     void setFilter(const QString &filter);
     void markShown(bool culled);    // every photo the filter and the search show, culled or kept
+    void roll(int by);          // the next photo picked (or the one before): a control surface's wheel
+    void openPicked();          // ...and shown in the lightbox
 
 signals:
     void back();
@@ -119,6 +125,7 @@ private:
     Lightbox *m_lightbox;
     Project m_project;
     QString m_filter = "all";
+    bool m_lookedLongest = false;       // the Looked At tab: by how long each was looked at, not by when
     QLineEdit *m_search;    // only the files with this in their name are shown
     FileModel *m_model;
     FileGrid *m_grid;
@@ -185,6 +192,7 @@ private:
     ImportPage *m_import;
     SettingsPage *m_settings;
     Lightbox *m_lightbox;
+    class Surface *m_surface = nullptr;      // a control surface, if one is plugged in
     QPushButton *m_navProjects, *m_navImport;
     QDialog *m_settingsDialog = nullptr;
     QString m_cameFrom = "projects";    // what was shown when Import was gone to: Projects goes back to it

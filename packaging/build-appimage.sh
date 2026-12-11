@@ -10,6 +10,11 @@ cmake -S $SRC -B $WORK/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/
 cmake --build $WORK/build -j"$(nproc)" --target bridgeburner
 rm -rf "$A"
 DESTDIR=$A cmake --install $WORK/build
+# Bridge Burner's licence, and those of what it is shipped with.
+D=$A/usr/share/doc/bridgeburner
+mkdir -p $D/licenses
+cp $SRC/LICENSE $SRC/THIRD-PARTY.md $D/
+cp $SRC/licenses/*.txt $D/licenses/
 
 # Qt and its plugins: X11 and Wayland, and every picture format it can read.
 cd $WORK

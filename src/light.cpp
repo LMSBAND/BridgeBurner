@@ -11,10 +11,31 @@
 
 namespace bb {
 
+const char *Look::bandName(int band)
+{
+    static const char *names[Bands] = {"red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta"};
+    return names[qBound(0, band, int(Bands) - 1)];
+}
+
+double Look::bandHue(int band)
+{
+    static const double hues[Bands] = {0, 30, 60, 120, 180, 240, 280, 320};
+    return hues[qBound(0, band, int(Bands) - 1)];
+}
+
+bool Look::isMixed() const
+{
+    for (const auto &band : mix) {
+        if (band[0] != 0 || band[1] != 0 || band[2] != 0 || band[3] != 0)
+            return true;
+    }
+    return false;
+}
+
 bool Look::isPlain() const
 {
     return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
-           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped();
+           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && heal.empty() && !isMixed();
 }
 
 QJsonObject Look::toJson() const
@@ -38,6 +59,20 @@ QJsonObject Look::toJson() const
     put("whites", whites);
     if (isCropped())
         j["crop"] = QJsonArray{crop[0], crop[1], crop[2], crop[3]};
+    if (isMixed()) {
+        QJsonObject bands;
+        for (int i = 0; i < Bands; ++i) {
+            if (mix[i][0] != 0 || mix[i][1] != 0 || mix[i][2] != 0 || mix[i][3] != 0)
+                bands[bandName(i)] = QJsonArray{mix[i][0], mix[i][1], mix[i][2], mix[i][3]};
+        }
+        j["mix"] = bands;
+    }
+    if (!heal.empty()) {
+        QJsonArray spots;
+        for (const Spot &s : heal)
+            spots.append(QJsonArray{s.x, s.y, s.r});
+        j["heal"] = spots;
+    }
     return j;
 }
 
@@ -57,6 +92,17 @@ Look Look::fromJson(const QJsonObject &j)
     l.film = get("film", 1);
     l.blacks = get("blacks", 1);
     l.whites = get("whites", 1);
+    const QJsonObject bands = j.value("mix").toObject();
+    for (int i = 0; i < Bands; ++i) {
+        const QJsonArray a = bands.value(bandName(i)).toArray();
+        for (int k = 0; k < a.size() && k < 4 && a.size() >= 3; ++k)
+            l.mix[i][k] = qBound(-1.0, a[k].toDouble(), 1.0);
+    }
+    for (const QJsonValue &v : j.value("heal").toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() == 3 && l.heal.size() < 500)
+            l.heal.push_back(Spot{qBound(0.0, a[0].toDouble(), 1.0), qBound(0.0, a[1].toDouble(), 1.0), qBound(0.0005, a[2].toDouble(), 0.1)});
+    }
     const QJsonArray kept = j.value("crop").toArray();
     if (kept.size() == 4) {
         double c[4];
@@ -274,9 +320,91 @@ Grid density(const Grid &x, int radius, double floor, Grid *keyed)
     return dense;
 }
 
+// A spot healed: of the pieces of the picture near it, the one whose surroundings look most
+// like the spot's own surroundings (a ring round it; how light the two are on the whole is not
+// held against it) is laid over the spot, brought to the ring's own level, with a soft edge.
+static void healSpots(Grid rgb[3], int turn, const std::vector<Look::Spot> &spots)
+{
+    const int w = rgb[0].w, h = rgb[0].h;
+    const bool onSide = turn == 90 || turn == 270;
+    for (const Look::Spot &spot : spots) {
+        // where it is as the sensor has the picture
+        const double gx = turn == 90 ? spot.y * w : turn == 270 ? (1 - spot.y) * w : turn == 180 ? (1 - spot.x) * w : spot.x * w;
+        const double gy = turn == 90 ? (1 - spot.x) * h : turn == 270 ? spot.x * h : turn == 180 ? (1 - spot.y) * h : spot.y * h;
+        const int cx = int(std::lround(gx)), cy = int(std::lround(gy));
+        const int r = std::max(2, int(std::lround(spot.r * (onSide ? h : w))));
+        const int soft = r + std::max(1, r / 4), ring = std::max(soft + 2, int(std::lround(1.9 * r)));
+        if (cx - ring < 0 || cy - ring < 0 || cx + ring >= w || cy + ring >= h)
+            continue;       // (at the very edge: left as it is)
+        std::vector<std::pair<int, int>> about;
+        const int thin = ring > 40 ? 2 : 1;
+        for (int dy = -ring; dy <= ring; dy += thin) {
+            for (int dx = -ring; dx <= ring; dx += thin) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 > soft * soft && d2 <= ring * ring)
+                    about.emplace_back(dx, dy);
+            }
+        }
+        const int reach = 8 * r, step = std::max(1, r / 3);
+        double best = 1e300;
+        int bx = 0, by = 0;
+        float shift[3] = {0, 0, 0};
+        for (int oy = -reach; oy <= reach; oy += step) {
+            for (int ox = -reach; ox <= reach; ox += step) {
+                if (ox * ox + oy * oy < (soft + ring) * (soft + ring))
+                    continue;       // (it must not be the spot itself)
+                const int sx = cx + ox, sy = cy + oy;
+                if (sx - ring < 0 || sy - ring < 0 || sx + ring >= w || sy + ring >= h)
+                    continue;
+                double cost = 0;
+                float mean[3];
+                for (int c = 0; c < 3; ++c) {
+                    double sum = 0, squares = 0;
+                    for (const auto &at : about) {
+                        const double d = double(rgb[c].at(sy + at.second, sx + at.first)) - rgb[c].at(cy + at.second, cx + at.first);
+                        sum += d;
+                        squares += d * d;
+                    }
+                    mean[c] = float(sum / about.size());
+                    cost += squares - sum * sum / about.size();
+                }
+                if (cost < best) {
+                    best = cost;
+                    bx = ox;
+                    by = oy;
+                    std::copy(mean, mean + 3, shift);
+                }
+            }
+        }
+        if (best >= 1e300)
+            continue;
+        for (int dy = -soft; dy <= soft; ++dy) {
+            for (int dx = -soft; dx <= soft; ++dx) {
+                const double d = std::sqrt(double(dx * dx + dy * dy));
+                if (d > soft)
+                    continue;
+                const float t = d <= r ? 1.0f : float((soft - d) / (soft - r));
+                for (int c = 0; c < 3; ++c) {
+                    float &to = rgb[c].at(cy + dy, cx + dx);
+                    to += t * (rgb[c].at(cy + by + dy, cx + bx + dx) - shift[c] - to);
+                }
+            }
+        }
+    }
+}
+
 QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const Look &look)
 {
-    const int w = srgb[0].w, h = srgb[0].h;
+    // (the spots healed first, in a copy: everything after works on the mended light)
+    Grid mended[3];
+    const Grid *light3 = srgb;
+    if (!look.heal.empty()) {
+        for (int c = 0; c < 3; ++c)
+            mended[c] = srgb[c];
+        healSpots(mended, frame.turn, look.heal);
+        light3 = mended;
+    }
+    const int w = light3[0].w, h = light3[0].h;
     if (w == 0 || h == 0)
         return QImage();
     // gain, and warmth and tint as gain a colour
@@ -292,7 +420,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
         stops = Grid(w, h);
         shareOut(h, [&](int from, int to) {
             for (size_t k = size_t(from) * w, end = size_t(to) * w; k < end; ++k)
-                stops.v[k] = std::log2(std::max(luminance(srgb[0].v[k] * gr, srgb[1].v[k] * gg, srgb[2].v[k] * gb), 1e-6f));
+                stops.v[k] = std::log2(std::max(luminance(light3[0].v[k] * gr, light3[1].v[k] * gg, light3[2].v[k] * gb), 1e-6f));
         });
         density(stops, std::max(4, std::max(w, h) / 50), 0.16, &keyed);       // (the floor: 0.4 of a stop, squared)
     }
@@ -304,6 +432,15 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
     const float sat = float(1.0 + look.saturation), vib = float(look.vibrance);
     // The vignette: so many stops off at the corners, and less nearer the middle as the square
     // of how far out a place is (as light falls off a lens).
+    // The mixer: what each band asks for (as floats), and whether any asks for anything.
+    const bool mixed = look.isMixed();
+    float mixBy[Look::Bands][4], bandAt[Look::Bands + 1];
+    for (int i = 0; i < Look::Bands; ++i) {
+        for (int k = 0; k < 4; ++k)
+            mixBy[i][k] = float(look.mix[i][k]);
+        bandAt[i] = float(Look::bandHue(i));
+    }
+    bandAt[Look::Bands] = 360.0f;
     // Film: how much (0 to 1), and which way it leans (1 warm in the highlights, -1 cool).
     const float film = float(std::fabs(look.film)), lean = look.film < 0 ? -1.0f : 1.0f;
     // (each colour is let run straight up to its knee and rolls off above it toward full; red's knee is
@@ -320,7 +457,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
             const size_t at = size_t(y) * w;
             for (int x = 0; x < w; ++x) {
                 const size_t k = at + size_t(x);
-                float r = srgb[0].v[k] * gr, g = srgb[1].v[k] * gg, b = srgb[2].v[k] * gb;
+                float r = light3[0].v[k] * gr, g = light3[1].v[k] * gg, b = light3[2].v[k] * gb;
                 float light = luminance(r, g, b);
                 if (compress || ratio != 1 || lift != 0) {
                     const float was = std::log2(std::max(light, 1e-6f));
@@ -359,6 +496,58 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                     }
                     light = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                 }
+                if (mixed) {
+                    const float top = std::max({r, g, b}), bottom = std::min({r, g, b}), spread = top - bottom;
+                    // how much of a colour it is: grey is in no band, and what is nearly grey barely in one
+                    float loud = top > 1e-6f ? spread / top : 0.0f;
+                    loud = std::min(1.0f, std::max(0.0f, (loud - 0.04f) / 0.2f));
+                    if (loud > 0) {
+                        // where it is round the wheel
+                        float hue = top == r ? (g - b) / spread : top == g ? 2.0f + (b - r) / spread : 4.0f + (r - g) / spread;
+                        hue *= 60.0f;
+                        if (hue < 0)
+                            hue += 360.0f;
+                        // the two bands it lies between, and how much of each it is
+                        int below = Look::Bands - 1;
+                        for (int i = 0; i < Look::Bands; ++i) {
+                            if (hue >= bandAt[i] && hue < bandAt[i + 1]) {
+                                below = i;
+                                break;
+                            }
+                        }
+                        const int above = (below + 1) % Look::Bands;
+                        const float t = (hue - bandAt[below]) / (bandAt[below + 1] - bandAt[below]);
+                        const float turn = loud * ((1 - t) * mixBy[below][0] + t * mixBy[above][0]);
+                        const float more = loud * ((1 - t) * mixBy[below][1] + t * mixBy[above][1]);
+                        const float lift = loud * ((1 - t) * mixBy[below][2] + t * mixBy[above][2]);
+                        const float before = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        // the colour apart from its grey: turned about the grey, and made more or less of
+                        const float mid = (r + g + b) * (1.0f / 3.0f);
+                        float cr = r - mid, cg = g - mid, cb = b - mid;
+                        if (turn != 0) {
+                            const float angle = turn * 0.5235988f, c = std::cos(angle), sn = std::sin(angle) * 0.57735027f;     // (30 degrees at the most)
+                            const float nr = c * cr + sn * (cb - cg), ng = c * cg + sn * (cr - cb), nb = c * cb + sn * (cg - cr);
+                            cr = nr;
+                            cg = ng;
+                            cb = nb;
+                        }
+                        const float by = std::max(0.0f, 1.0f + more);
+                        r = std::max(0.0f, mid + by * cr);
+                        g = std::max(0.0f, mid + by * cg);
+                        b = std::max(0.0f, mid + by * cb);
+                        // as light as it was (turning a colour must not change how bright it looks), then raised or lowered
+                        const float after = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        // ...and its lights and darks pushed apart, or brought together, about middle grey
+                        const float apart = loud * ((1 - t) * mixBy[below][3] + t * mixBy[above][3]);
+                        const float lifted = before * std::exp2(lift);
+                        const float spreadBy = apart != 0 ? std::pow(std::max(lifted, 1e-5f) / 0.18f, apart) : 1.0f;
+                        const float gain = (after > 1e-6f ? before / after : 1.0f) * std::exp2(lift) * spreadBy;
+                        r *= gain;
+                        g *= gain;
+                        b *= gain;
+                        light = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    }
+                }
                 if (sat != 1 || vib != 0) {
                     // how loud the colour is already: 0 grey, 1 as pure as can be
                     const float top = std::max({r, g, b, 1e-6f}), bottom = std::max(std::min({r, g, b}), 0.0f);
@@ -373,11 +562,23 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                     v = std::min(std::max(v, 0.0f), 1.0f);
                     v = v < 0.018f ? 4.5f * v : 1.099f * std::pow(v, 0.45f) - 0.099f;
                     v = std::min(std::max((v - low) * span, 0.0f), 1.0f);       // the black and white points, on the screen's own scale
-                    return uchar(std::lround(v * 255.0f));
+                    return v * 255.0f;
                 };
-                line[3 * x] = shown(r);
-                line[3 * x + 1] = shown(g);
-                line[3 * x + 2] = shown(b);
+                // Dither, as for sound: a picture this clean, cut to 256 levels, shows the cuts as
+                // contour lines across anything that changes slowly. So each dot is rounded up or
+                // down by a threshold of its own, and the thresholds are laid out so that any few
+                // dots side by side hold every threshold between them: their average comes out as
+                // the light really was, to a fraction of a level, and what is left is a grain at the
+                // finest scale there is (noise shaping, where plain dither would be hiss). The same
+                // threshold serves a dot's three colours, each rounded about its own value: every
+                // colour is right on the average, and grey stays grey.
+                const float across = 0.06711056f * float(x) + 0.00583715f * float(y);
+                const float spun = 52.9829189f * (across - std::floor(across));
+                const float threshold = spun - std::floor(spun);        // 0 to 1
+                const auto level = [threshold](float v) { return uchar(std::min(255.0f, std::max(0.0f, std::floor(v + threshold)))); };
+                line[3 * x] = level(shown(r));
+                line[3 * x + 1] = level(shown(g));
+                line[3 * x + 2] = level(shown(b));
             }
         }
     });

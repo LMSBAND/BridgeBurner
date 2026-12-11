@@ -61,7 +61,10 @@ for s in 16 32 128 256; do
 done
 iconutil -c icns "$ICONS" -o "$C/Resources/BridgeBurner.icns"
 cp "$WORK/build/bridgeburner" "$C/MacOS/"
-cp THIRD-PARTY.md "$C/Resources/"
+# Bridge Burner's licence, and those of what it is shipped with.
+cp LICENSE THIRD-PARTY.md "$C/Resources/"
+rm -rf "$C/Resources/licenses"
+cp -R licenses "$C/Resources/licenses"
 
 # Qt and its plugins, with every path to them rewritten to inside the app.
 "$QT/bin/macdeployqt" "$APP" -verbose=1

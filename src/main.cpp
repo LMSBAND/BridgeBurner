@@ -2,6 +2,9 @@
 #include "widgets.h"
 
 #include <QApplication>
+#include <QDir>
+#include <QLockFile>
+#include <QMessageBox>
 #include <QIcon>
 
 #include <cstdio>
@@ -31,6 +34,14 @@ int main(int argc, char **argv)
     bb::initResources();
     QApplication::setWindowIcon(QIcon(":/icon-512.png"));
 
+    // One Bridge Burner at a time: two would write the same projects' records over each other
+    // (and fight over a control surface). The lock is let go when this one ends, or by itself if it dies.
+    QLockFile one(QDir::tempPath() + "/bridgeburner-" + qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME")) + ".lock");
+    one.setStaleLockTime(0);
+    if (!one.tryLock(200)) {
+        QMessageBox::information(nullptr, QObject::tr("Bridge Burner"), QObject::tr("Bridge Burner is open already."));
+        return 0;
+    }
     bb::MainWindow window;
     window.show();
     const QStringList args = app.arguments();

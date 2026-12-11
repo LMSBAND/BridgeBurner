@@ -17,6 +17,10 @@
 //                 instead of clipping, and not all three at the same level, so
 //                 the brightest parts lean warm and the darkest cool (turned
 //                 down: the other way about), and black is lifted a little
+//   the mixer     an equaliser whose bands are colours, not pitches: for each of
+//                 eight (red, orange, yellow, green, aqua, blue, purple,
+//                 magenta) the hue is turned, the colour made more or less of,
+//                 and the light raised or lowered; what is grey is in no band
 //   vignette      gain that falls away from the middle of the frame (or, turned
 //                 down, rises): the corners two stops darker at the most
 //
@@ -36,6 +40,8 @@
 #include <QImage>
 #include <QJsonObject>
 
+#include <vector>
+
 namespace bb {
 
 struct Look {
@@ -48,6 +54,20 @@ struct Look {
     double blacks = 0;                                  // -1 (black lifted to grey) to 1 (black a quarter of the way up)
     double whites = 0;                                  // -1 (white dulled) to 1 (white a quarter of the way down)
     double crop[4] = {0, 0, 1, 1};                      // the part that is kept, of the upright picture: left, top, right, bottom (0 to 1)
+    // The mixer: for each band of colour, its hue turned (-1 to 1: a twelfth of the way round either
+    // way), its colour (-1 none of it, 1 twice as much), its light (-1 a stop down, 1 a stop up).
+    enum { Bands = 8 };
+    double mix[Bands][4] = {};          // (and its contrast: -1 its lights and darks brought together, 1 pushed apart)
+    static const char *bandName(int band);      // "red", "orange"... as the project keeps them
+    static double bandHue(int band);            // where it is round the wheel, in degrees
+    bool isMixed() const;
+    // Spots that are healed: a dot (dust, a speck) filled in from a piece of the picture near it
+    // that looks like what is round the dot. Each is where it is in the upright, uncropped picture
+    // (0 to 1 across and down) and how large (its radius, as a share of that picture's width).
+    struct Spot {
+        double x = 0, y = 0, r = 0;
+    };
+    std::vector<Spot> heal;
     bool isCropped() const { return crop[0] > 0 || crop[1] > 0 || crop[2] < 1 || crop[3] < 1; }
 
     bool isPlain() const;                               // nothing is asked for

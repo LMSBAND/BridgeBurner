@@ -25,7 +25,11 @@ cp $QT/plugins/styles/qwindowsvistastyle.dll $APP/styles/
 cp $QT/plugins/imageformats/qgif.dll $QT/plugins/imageformats/qico.dll $QT/plugins/imageformats/qjpeg.dll \
    $QT/plugins/imageformats/qtiff.dll $QT/plugins/imageformats/qwebp.dll $APP/imageformats/
 x86_64-w64-mingw32-strip $APP/bridgeburner.exe $APP/libgcc_s_seh-1.dll $APP/libstdc++-6.dll $APP/libwinpthread-1.dll
+# Bridge Burner's licence, and those of what it is shipped with.
+cp $SRC/LICENSE $APP/LICENSE.txt
 cp $SRC/THIRD-PARTY.md $APP/THIRD-PARTY.txt
+mkdir -p $APP/licenses
+cp $SRC/licenses/*.txt $APP/licenses/
 
 VERSION=$(sed -n 's/^project(bridgeburner VERSION \([0-9.]*\).*/\1/p' $SRC/CMakeLists.txt)
 rm -f /out/BridgeBurner-Setup-x86_64.exe

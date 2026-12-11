@@ -180,7 +180,13 @@ No contribution is too small - even fixing typos in this AI-generated README hel
 
 ## License
 
-MIT License - do whatever you want with it.
+Bridge Burner is under the Anarchist Open-Source Commitment (AOSC) v0.4: free for
+people, cooperatives, small businesses, nonprofits, schools, researchers and public
+agencies. It is not free for the largest companies (publicly traded, valued at a
+billion dollars or more, or managing ten billion or more, and what they own or are
+owned by): they get no rights under it and may use it only under a paid commercial
+license. The whole text is in [LICENSE](LICENSE). What it is shipped with (Qt, LibRaw) stays
+under its own licences: see [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Credits
 

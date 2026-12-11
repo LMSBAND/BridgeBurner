@@ -7,6 +7,7 @@
 #include "config.h"
 #include "light.h"
 
+#include <QHash>
 #include <QDateTime>
 #include <QJsonObject>
 #include <QVector>
@@ -89,7 +90,14 @@ public:
     // machine without darktable, developed here as it is.
     // held: the file's cleaned light (clean.h), if the caller has it: then it is not read again.
     // as: where to write it, if not where quickJpgPath() says.
-    QString quickJpg(const QString &filepath, QString *error, const struct CleanedLight *held = nullptr, const QString &as = QString()) const;
+    // glass: a magnifying glass to be drawn into it, as it was held on the screen (a RAW file only).
+    struct Glass {
+        double x = 0, y = 0;    // its middle, as shares of the picture (0 to 1 across and down)
+        double wide = 0;        // its radius, as a share of the picture's width (0: none)
+        double from = 0;        // the radius of what it shows, in the picture's own dots
+    };
+    QString quickJpg(const QString &filepath, QString *error, const struct CleanedLight *held = nullptr, const QString &as = QString(),
+                     const Glass *glass = nullptr) const;
     // Where a Quick JPG of the file goes: Exports/x.jpg. another: beside the one that is
     // there already, as the first of x_v2.jpg, x_v3.jpg... that is not there yet.
     QString quickJpgPath(const QString &filepath, bool another = false) const;
@@ -100,6 +108,16 @@ public:
     // What a photo's light and colour are set to (light.h), kept in the project's metadata by the file's name.
     Look look(const QString &filepath) const;
     bool setLook(const QString &filepath, const Look &look) const;
+    // The Looks that were last changed, the latest first: each file's name, and its Look.
+    QVector<QPair<QString, Look>> recentLooks() const;
+    // A photo was looked at in the lightbox, for so long: when, and how long in all, is kept
+    // with the project ("looked" in its metadata, by the file's name there).
+    bool noteLooked(const QString &filename, double seconds) const;
+    struct Looked {
+        QString at;             // when last, as ISO says it ("": never)
+        double seconds = 0;     // in all
+    };
+    QHash<QString, Looked> looked() const;
 
 private:
     QString m_path;
