@@ -864,7 +864,7 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     box->addWidget(save, 0, Qt::AlignLeft);
     box->addWidget(label(tr("Where your photo projects are stored"), "help"));
     connect(browse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(this, tr("Library Location"), m_library->text());
+        const QString path = pickFolder(this, tr("Library Location"), m_library->text());
         if (!path.isEmpty())
             m_library->setText(path);
     });

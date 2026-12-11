@@ -102,7 +102,7 @@ ImportPage::ImportPage(Loader *loader, Toaster *toaster, QWidget *parent) : QWid
     box->addWidget(scanButton, 0, Qt::AlignLeft);
     page->addWidget(m_step1);
     connect(browse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(this, tr("Select Source Folder"), m_source->text().isEmpty() ? QDir::homePath() : m_source->text());
+        const QString path = pickFolder(this, tr("Select Source Folder"), m_source->text());
         if (!path.isEmpty()) {
             m_source->setText(path);
             scan();

@@ -3,6 +3,8 @@
 // worker that reads pictures without holding the window up.
 #pragma once
 
+#include <QList>
+#include <QUrl>
 #include <QHash>
 #include <QImage>
 #include <QLayout>
@@ -56,6 +58,11 @@ QPushButton *button(const QString &text, const char *kind = nullptr);       // k
 // drawn whole by the style sheet: solid, in a frame, so that what is behind it
 // neither shows through nor is taken for part of it.
 QComboBox *dropdown();
+// A folder picked: "" if none was. Its side list has the home folder and every drive that is
+// mounted (Qt's own picker, which the downloads use on Linux, lists no drives of its own:
+// on Fedora they are under /run/media, on Ubuntu /media, on a Mac /Volumes).
+QString pickFolder(QWidget *parent, const QString &title, const QString &from);
+QList<QUrl> driveUrls();        // ...those drives: what is mounted and is not the system's own
 
 // Lays its widgets out left to right, and on to the next row when one is full.
 class FlowLayout : public QLayout

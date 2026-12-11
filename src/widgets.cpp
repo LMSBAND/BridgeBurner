@@ -6,6 +6,8 @@
 #include "images.h"
 
 #include <memory>
+#include <QStorageInfo>
+#include <QFileDialog>
 #include <QListView>
 #include <QComboBox>
 #include <QColor>
@@ -172,6 +174,37 @@ QToolTip { background: #000000; color: #00FFFF; border: 1px solid #00FFFF; }
             out += sheet[i++];
     }
     return out;
+}
+
+QList<QUrl> driveUrls()
+{
+    QList<QUrl> drives;
+    for (const QStorageInfo &volume : QStorageInfo::mountedVolumes()) {
+        if (!volume.isValid() || !volume.isReady())
+            continue;
+        const QString at = volume.rootPath();
+#ifdef Q_OS_WIN
+        drives.append(QUrl::fromLocalFile(at));        // C:\, D:\ ...
+#else
+        // (the drives people plug in, or mount for themselves: not the system's own pieces)
+        if (at.startsWith("/media/") || at.startsWith("/run/media/") || at.startsWith("/mnt/") || at.startsWith("/Volumes/"))
+            drives.append(QUrl::fromLocalFile(at));
+#endif
+    }
+    return drives;
+}
+
+QString pickFolder(QWidget *parent, const QString &title, const QString &from)
+{
+    QFileDialog dialog(parent, title, from.isEmpty() ? QDir::homePath() : from);
+    dialog.setFileMode(QFileDialog::Directory);
+    dialog.setOption(QFileDialog::ShowDirsOnly, true);
+    QList<QUrl> side{QUrl::fromLocalFile(QDir::homePath())};
+    side += driveUrls();
+    dialog.setSidebarUrls(side);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+        return QString();
+    return dialog.selectedFiles().first();
 }
 
 QComboBox *dropdown()

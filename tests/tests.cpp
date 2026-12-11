@@ -183,6 +183,19 @@ static void test_config()
     CHECK_EQ(libraryPath(), dir.path() + "/lib/deeper");
 }
 
+// The drives a folder picker lists: what is mounted where drives are (on this machine, whatever is there)
+static void test_drives()
+{
+    for (const QUrl &drive : driveUrls()) {
+        const QString at = drive.toLocalFile();
+#ifndef Q_OS_WIN
+        CHECK(at.startsWith("/media/") || at.startsWith("/run/media/") || at.startsWith("/mnt/") || at.startsWith("/Volumes/"));
+#endif
+        CHECK(QFileInfo(at).isDir());
+    }
+    std::printf("  (%d drive(s) mounted here)\n", int(driveUrls().size()));
+}
+
 static void test_apps()
 {
     CHECK(parseVersion("this is darktable 5.2.1") == (QVector<int>{5, 2, 1}));
@@ -2586,6 +2599,7 @@ int main(int argc, char **argv)
     const QString filter = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString();
     const QVector<QPair<QString, std::function<void()>>> tests = {
         {"config", test_config},
+        {"drives", test_drives},
         {"apps", test_apps},
         {"images", test_images},
         {"raw", test_raw},
