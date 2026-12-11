@@ -2,6 +2,7 @@
 
 #include "sharpen.h"
 
+#include <QJsonArray>
 #include <QSettings>
 #include <QTransform>
 
@@ -13,7 +14,7 @@ namespace bb {
 bool Look::isPlain() const
 {
     return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
-           && vignette == 0;
+           && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped();
 }
 
 QJsonObject Look::toJson() const
@@ -32,6 +33,11 @@ QJsonObject Look::toJson() const
     put("vibrance", vibrance);
     put("saturation", saturation);
     put("vignette", vignette);
+    put("film", film);
+    put("blacks", blacks);
+    put("whites", whites);
+    if (isCropped())
+        j["crop"] = QJsonArray{crop[0], crop[1], crop[2], crop[3]};
     return j;
 }
 
@@ -48,7 +54,45 @@ Look Look::fromJson(const QJsonObject &j)
     l.vibrance = get("vibrance", 1);
     l.saturation = get("saturation", 1);
     l.vignette = get("vignette", 1);
+    l.film = get("film", 1);
+    l.blacks = get("blacks", 1);
+    l.whites = get("whites", 1);
+    const QJsonArray kept = j.value("crop").toArray();
+    if (kept.size() == 4) {
+        double c[4];
+        for (int i = 0; i < 4; ++i)
+            c[i] = qBound(0.0, kept[i].toDouble(), 1.0);
+        if (c[2] - c[0] >= 0.02 && c[3] - c[1] >= 0.02)       // (a crop to nothing is no crop)
+            std::copy(c, c + 4, l.crop);
+    }
     return l;
+}
+
+Tally tallyOf(const QImage &picture)
+{
+    Tally t;
+    if (picture.isNull())
+        return t;
+    const QImage rgb = picture.format() == QImage::Format_RGB32 || picture.format() == QImage::Format_ARGB32 ? picture : picture.convertToFormat(QImage::Format_RGB32);
+    const int step = qMax(1, qMax(rgb.width(), rgb.height()) / 1000);       // (about a million dots at the most)
+    quint32 under = 0, over = 0;
+    for (int y = 0; y < rgb.height(); y += step) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        for (int x = 0; x < rgb.width(); x += step) {
+            const QRgb c = line[x];
+            ++t.red[qRed(c)];
+            ++t.green[qGreen(c)];
+            ++t.blue[qBlue(c)];
+            under += clippedUnder(c);
+            over += clippedOver(c);
+            ++t.counted;
+        }
+    }
+    if (t.counted) {
+        t.under = double(under) / t.counted;
+        t.over = double(over) / t.counted;
+    }
+    return t;
 }
 
 Brightness cleanBrightness()
@@ -260,6 +304,12 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
     const float sat = float(1.0 + look.saturation), vib = float(look.vibrance);
     // The vignette: so many stops off at the corners, and less nearer the middle as the square
     // of how far out a place is (as light falls off a lens).
+    // Film: how much (0 to 1), and which way it leans (1 warm in the highlights, -1 cool).
+    const float film = float(std::fabs(look.film)), lean = look.film < 0 ? -1.0f : 1.0f;
+    // (each colour is let run straight up to its knee and rolls off above it toward full; red's knee is
+    // higher than blue's when it leans warm, so that what is brightest keeps its red longest)
+    const float shoulder[3] = {1.0f - 0.6f * film + 0.12f * film * lean, 1.0f - 0.6f * film, 1.0f - 0.6f * film - 0.12f * film * lean};
+    const float low = float(0.25 * look.blacks), span = 1.0f / std::max(0.05f, float(1.0 - 0.25 * look.whites) - low);
     const float corners = float(-2.0 * look.vignette), midX = 0.5f * float(w - 1), midY = 0.5f * float(h - 1);
     const float perCorner = 1.0f / std::max(midX * midX + midY * midY, 1.0f);
 
@@ -295,6 +345,20 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                     b *= by;
                     light *= by;
                 }
+                if (film > 0) {
+                    const float dark = (1.0f - std::min(1.0f, light)) * (1.0f - std::min(1.0f, light));
+                    // the shadows lean the other way from the highlights, and black is lifted a little (a print's black is not black)
+                    r = r * (1.0f - 0.10f * film * lean * dark) + 0.012f * film;
+                    b = b * (1.0f + 0.14f * film * lean * dark) + 0.012f * film;
+                    g += 0.012f * film;
+                    float *each[3] = {&r, &g, &b};
+                    for (int c = 0; c < 3; ++c) {
+                        const float k = std::min(0.98f, shoulder[c]);
+                        if (*each[c] > k)
+                            *each[c] = k + (1.0f - k) * (1.0f - std::exp(-(*each[c] - k) / (1.0f - k)));
+                    }
+                    light = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                }
                 if (sat != 1 || vib != 0) {
                     // how loud the colour is already: 0 grey, 1 as pure as can be
                     const float top = std::max({r, g, b, 1e-6f}), bottom = std::max(std::min({r, g, b}), 0.0f);
@@ -305,9 +369,10 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                     b = light + by * (b - light);
                 }
                 // to the screen: clipped, and the curve a screen expects (the one LibRaw uses)
-                const auto shown = [](float v) {
+                const auto shown = [low, span](float v) {
                     v = std::min(std::max(v, 0.0f), 1.0f);
                     v = v < 0.018f ? 4.5f * v : 1.099f * std::pow(v, 0.45f) - 0.099f;
+                    v = std::min(std::max((v - low) * span, 0.0f), 1.0f);       // the black and white points, on the screen's own scale
                     return uchar(std::lround(v * 255.0f));
                 };
                 line[3 * x] = shown(r);
@@ -316,7 +381,12 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
             }
         }
     });
-    return frame.turn ? out.transformed(QTransform().rotate(frame.turn)) : out;
+    const QImage upright = frame.turn ? out.transformed(QTransform().rotate(frame.turn)) : out;
+    if (!look.isCropped())
+        return upright;
+    const int x0 = int(std::lround(look.crop[0] * upright.width())), y0 = int(std::lround(look.crop[1] * upright.height()));
+    const int x1 = int(std::lround(look.crop[2] * upright.width())), y1 = int(std::lround(look.crop[3] * upright.height()));
+    return upright.copy(QRect(x0, y0, std::max(1, x1 - x0), std::max(1, y1 - y0)).intersected(upright.rect()));
 }
 
 }  // namespace bb

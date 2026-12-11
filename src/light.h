@@ -10,6 +10,13 @@
 //   saturation    gain on colour
 //   vibrance      upward compression of colour: the quiet colours are brought
 //                 up, the loud ones left nearly alone
+//   black point,  where the scale starts and ends: what is at or under the black
+//   white point   point comes out black, what is at or over the white point full
+//                 (a fader's trim at the bottom and the top)
+//   film          saturation, as tape does it: each colour rolls off toward full
+//                 instead of clipping, and not all three at the same level, so
+//                 the brightest parts lean warm and the darkest cool (turned
+//                 down: the other way about), and black is lifted a little
 //   vignette      gain that falls away from the middle of the frame (or, turned
 //                 down, rises): the corners two stops darker at the most
 //
@@ -37,6 +44,11 @@ struct Look {
     double warmth = 0, tint = 0;                        // -1 (cooler, greener) to 1 (warmer, more magenta)
     double vibrance = 0, saturation = 0;                // -1 to 1
     double vignette = 0;                                // -1 (the corners lighter) to 1 (darker)
+    double film = 0;                                    // -1 (cool highlights, warm shadows) to 1 (warm highlights, cool shadows)
+    double blacks = 0;                                  // -1 (black lifted to grey) to 1 (black a quarter of the way up)
+    double whites = 0;                                  // -1 (white dulled) to 1 (white a quarter of the way down)
+    double crop[4] = {0, 0, 1, 1};                      // the part that is kept, of the upright picture: left, top, right, bottom (0 to 1)
+    bool isCropped() const { return crop[0] > 0 || crop[1] > 0 || crop[2] < 1 || crop[3] < 1; }
 
     bool isPlain() const;                               // nothing is asked for
     QJsonObject toJson() const;
@@ -50,6 +62,20 @@ enum class Brightness {
     Sensor,     // as counted: a full photosite is white
 };
 Brightness cleanBrightness();                   // (kept in the settings)
+
+// How a picture's light is spread: how many of its dots are at each of the 256
+// levels of red, green and blue (a meter, as a desk has for level), and what
+// share of them are clipped: with nothing left in them (under), or full in some
+// colour (over). Read from every few dots of a large picture: it is a meter.
+struct Tally {
+    quint32 red[256] = {}, green[256] = {}, blue[256] = {};
+    quint32 counted = 0;
+    double under = 0, over = 0;         // shares, 0 to 1
+};
+Tally tallyOf(const QImage &picture);
+// What counts as clipped in a finished picture's dot: every colour at 1 or less; any colour at 254 or more.
+inline bool clippedUnder(QRgb c) { return qRed(c) <= 1 && qGreen(c) <= 1 && qBlue(c) <= 1; }
+inline bool clippedOver(QRgb c) { return qRed(c) >= 254 || qGreen(c) >= 254 || qBlue(c) >= 254; }
 void setCleanBrightness(Brightness mode);
 bool cleanSideBySide();                         // whether a RAW file's Quick JPG has the original put beside it
 void setCleanSideBySide(bool on);

@@ -6,6 +6,9 @@
 #include "raw.h"
 #include "widgets.h"
 
+#include <QCoreApplication>
+#include <cmath>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QFileInfo>
@@ -38,6 +41,75 @@ struct SmallRaw {
     double gain = 1;    // how bright it starts out
 };
 
+// The meter: red, green and blue, how many dots at each level from black (left) to full
+// (right), laid over one another so that where they agree it is white. A bar at either end
+// when something is clipped there, and how much.
+class Histogram : public QWidget
+{
+public:
+    explicit Histogram(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setFixedHeight(66);
+        setObjectName("histogram");
+    }
+    void setPicture(const QImage &picture)
+    {
+        m_tally = tallyOf(picture);
+        setToolTip(m_tally.counted ? QCoreApplication::translate("bb::Lightbox", "Left: dark. Right: light. %1% of the picture is clipped to black, %2% is clipped full.")
+                                         .arg(100 * m_tally.under, 0, 'f', 1).arg(100 * m_tally.over, 0, 'f', 1) : QString());
+        update();
+    }
+    const Tally &tally() const { return m_tally; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), QColor(0, 0, 0, 170));
+        if (!m_tally.counted)
+            return;
+        // (the two ends are left out of the scale: a clipped picture would flatten the rest)
+        quint32 most = 1;
+        for (int i = 2; i < 254; ++i)
+            most = qMax(most, qMax(m_tally.red[i], qMax(m_tally.green[i], m_tally.blue[i])));
+        const double w = width(), h = height() - 2;
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setCompositionMode(QPainter::CompositionMode_Plus);
+        p.setPen(Qt::NoPen);
+        const quint32 *channels[3] = {m_tally.red, m_tally.green, m_tally.blue};
+        const QColor colours[3] = {QColor(230, 60, 60), QColor(50, 200, 70), QColor(70, 110, 255)};
+        for (int c = 0; c < 3; ++c) {
+            QPainterPath shape;
+            shape.moveTo(0, height());
+            for (int i = 0; i < 256; ++i)
+                shape.lineTo(w * (i + 0.5) / 256.0, height() - h * qMin(1.0, std::sqrt(double(channels[c][i]) / most)));
+            shape.lineTo(w, height());
+            shape.closeSubpath();
+            p.setBrush(colours[c]);
+            p.drawPath(shape);
+        }
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        QFont small = font();
+        small.setPixelSize(10);
+        small.setBold(true);
+        p.setFont(small);
+        if (m_tally.under >= 0.0005) {
+            p.fillRect(0, 0, 3, height(), QColor(60, 120, 255));
+            p.setPen(QColor(140, 180, 255));
+            p.drawText(QRect(6, 1, 80, 12), Qt::AlignLeft | Qt::AlignVCenter, QString::number(100 * m_tally.under, 'f', 1) + "%");
+        }
+        if (m_tally.over >= 0.0005) {
+            p.fillRect(width() - 3, 0, 3, height(), QColor(255, 60, 60));
+            p.setPen(QColor(255, 150, 150));
+            p.drawText(QRect(width() - 86, 1, 80, 12), Qt::AlignRight | Qt::AlignVCenter, QString::number(100 * m_tally.over, 'f', 1) + "%");
+        }
+    }
+
+private:
+    Tally m_tally;
+};
+
 namespace {
 const int kPanelWidth = 250;
 
@@ -61,10 +133,11 @@ std::shared_ptr<SmallRaw> readSmall(const QString &file, Brightness mode)
 // The sliders, in the order they are shown: each from -100 to 100.
 const char *const kSliderNames[] = {QT_TRANSLATE_NOOP("bb::Lightbox", "Exposure"), QT_TRANSLATE_NOOP("bb::Lightbox", "Contrast"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Highlights"), QT_TRANSLATE_NOOP("bb::Lightbox", "Shadows"),
-                                    QT_TRANSLATE_NOOP("bb::Lightbox", "Vignette"),
+                                    QT_TRANSLATE_NOOP("bb::Lightbox", "Black point"), QT_TRANSLATE_NOOP("bb::Lightbox", "White point"),
+                                    QT_TRANSLATE_NOOP("bb::Lightbox", "Film"), QT_TRANSLATE_NOOP("bb::Lightbox", "Vignette"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Warmth"), QT_TRANSLATE_NOOP("bb::Lightbox", "Tint"),
                                     QT_TRANSLATE_NOOP("bb::Lightbox", "Vibrance"), QT_TRANSLATE_NOOP("bb::Lightbox", "Saturation")};
-const int kFirstOfColour = 5;       // (the sliders before it are the light's)
+const int kFirstOfColour = 8;       // (the sliders before it are the light's)
 }  // namespace
 
 Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(parent), m_loader(loader), m_toaster(toaster)
@@ -138,6 +211,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     QStyle *plain = QStyleFactory::create("Fusion");
     if (plain)
         plain->setParent(this);
+    m_histogram = new Histogram;
+    column->addWidget(m_histogram);
     for (int i = 0; i < Sliders; ++i) {
         if (i == 0 || i == kFirstOfColour) {
             QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
@@ -177,6 +252,38 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     pair->addWidget(m_before);
     column->addLayout(pair);
     connect(m_before, &QPushButton::clicked, this, [this](bool on) { before(on); });
+    m_cropButton = button(tr("Crop (R)"));
+    m_cropButton->setObjectName("crop");
+    m_cropButton->setCheckable(true);
+    m_cropButton->setFocusPolicy(Qt::NoFocus);
+    m_cropButton->setToolTip(tr("Shows the whole photo with the part that is kept marked. Pull its corners and sides, drag it about, or drag "
+                                "beside it to mark another part. The list below holds it to a shape (Shift: the photo's own). "
+                                "A click beside it keeps all of the photo. Again (R) to be done."));
+    connect(m_cropButton, &QPushButton::clicked, this, [this](bool on) { crop(on); });
+    m_cropShape = dropdown();
+    m_cropShape->setObjectName("cropShape");
+    m_cropShape->setFocusPolicy(Qt::NoFocus);
+    m_cropShape->setToolTip(tr("The shape the crop is held to"));
+    m_cropShape->addItem(tr("Any shape"), 0.0);
+    m_cropShape->addItem(tr("The photo's shape"), -1.0);
+    for (const auto &each : {qMakePair(QStringLiteral("1 : 1"), 1.0), qMakePair(QStringLiteral("3 : 2"), 1.5), qMakePair(QStringLiteral("2 : 3"), 2.0 / 3),
+                             qMakePair(QStringLiteral("4 : 3"), 4.0 / 3), qMakePair(QStringLiteral("3 : 4"), 0.75), qMakePair(QStringLiteral("5 : 4"), 1.25),
+                             qMakePair(QStringLiteral("4 : 5"), 0.8), qMakePair(QStringLiteral("16 : 9"), 16.0 / 9), qMakePair(QStringLiteral("9 : 16"), 9.0 / 16)})
+        m_cropShape->addItem(each.first, each.second);
+    m_cropShape->hide();
+    connect(m_cropShape, QOverload<int>::of(&QComboBox::activated), this, [this](int index) { holdCropTo(m_cropShape->itemData(index).toDouble()); });
+    m_clip = button(tr("Clip (L)"));
+    m_clip->setObjectName("clipping");
+    m_clip->setCheckable(true);
+    m_clip->setFocusPolicy(Qt::NoFocus);
+    m_clip->setToolTip(tr("Paints what is clipped over the photo: red where a colour is full, blue where nothing is left."));
+    auto *tools = new QHBoxLayout;
+    tools->setSpacing(6);
+    tools->addWidget(m_cropButton);
+    tools->addWidget(m_clip);
+    column->addLayout(tools);
+    column->addWidget(m_cropShape);
+    connect(m_clip, &QPushButton::clicked, this, [this](bool on) { clipping(on); });
     m_cleanButton = button(tr("Clean (C)"));
     m_cleanButton->setObjectName("clean");
     m_cleanButton->setFocusPolicy(Qt::NoFocus);
@@ -348,6 +455,10 @@ void Lightbox::showCurrent()
         m_whole = QImage();     // (the last photo's: the glass shows this one's, soft, until its own is here)
         m_wholeOf.clear();
     }
+    m_cropping = false;
+    m_cropButton->setChecked(false);
+    m_cropShape->hide();
+    m_cropDrag = NoDrag;
     m_beforeOn = false;         // (each photo is come to as it now is)
     m_before->setChecked(false);
     cleanState();
@@ -499,15 +610,17 @@ void Lightbox::adjust(bool on)
 Look Lightbox::slidersLook() const
 {
     Look l;
-    double *to[Sliders] = {&l.exposure, &l.contrast, &l.highlights, &l.shadows, &l.vignette, &l.warmth, &l.tint, &l.vibrance, &l.saturation};
+    double *to[Sliders] = {&l.exposure, &l.contrast, &l.highlights, &l.shadows, &l.blacks, &l.whites, &l.film, &l.vignette, &l.warmth, &l.tint, &l.vibrance, &l.saturation};
     for (int i = 0; i < Sliders; ++i)
         *to[i] = m_sliders[i]->value() / (i == 0 ? 50.0 : 100.0);      // exposure: two stops either way
+    std::copy(m_crop, m_crop + 4, l.crop);
     return l;
 }
 
 void Lightbox::slidersTo(const Look &l)
 {
-    const double from[Sliders] = {l.exposure, l.contrast, l.highlights, l.shadows, l.vignette, l.warmth, l.tint, l.vibrance, l.saturation};
+    std::copy(l.crop, l.crop + 4, m_crop);
+    const double from[Sliders] = {l.exposure, l.contrast, l.highlights, l.shadows, l.blacks, l.whites, l.film, l.vignette, l.warmth, l.tint, l.vibrance, l.saturation};
     for (int i = 0; i < Sliders; ++i) {
         const QSignalBlocker quiet(m_sliders[i]);
         m_sliders[i]->setValue(qRound(from[i] * (i == 0 ? 50.0 : 100.0)));
@@ -704,7 +817,7 @@ void Lightbox::render()
     }
     m_rendering = true;
     const std::shared_ptr<SmallRaw> small = m_small;
-    const Look look = m_panel->isVisible() ? slidersLook() : m_project->look(m_smallOf);
+    const Look look = shownLook();
     const QString file = m_smallOf;
     auto image = std::make_shared<QImage>();
     m_loader->run(this, [=] { *image = developed(small->srgb, small->frame, small->gain, look); }, [=] {
@@ -841,6 +954,11 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
     case Qt::Key_A: adjust(!m_adjust->isChecked()); break;
     case Qt::Key_B: before(!m_beforeOn); break;
     case Qt::Key_Z: magnify(!m_loupe); break;
+    case Qt::Key_L: clipping(!m_clipping); break;
+    case Qt::Key_R:
+        if (m_panel->isVisible())
+            crop(!m_cropping);
+        break;
     case Qt::Key_P:
     case Qt::Key_Return:
     case Qt::Key_Enter: play(); break;
@@ -864,21 +982,203 @@ void Lightbox::contextMenuEvent(QContextMenuEvent *event)
     menu->popup(event->globalPos());
 }
 
+QRect Lightbox::photoRect() const
+{
+    const QRect area = pictureArea();
+    if (m_fitted.isNull())
+        return area;
+    const QSize size = m_fitted.size() / m_fitted.devicePixelRatio();
+    return QRect(area.center() - QPoint(size.width() / 2, size.height() / 2), size);
+}
+
+// The Look what is on the screen is developed with: the sliders' while they are out (the
+// whole photo while it is being cropped), the one kept with the file otherwise.
+Look Lightbox::shownLook() const
+{
+    if (!m_panel->isVisible())
+        return m_project ? m_project->look(currentFile()) : Look();
+    Look look = slidersLook();
+    if (m_cropping) {
+        const double all[4] = {0, 0, 1, 1};
+        std::copy(all, all + 4, look.crop);
+    }
+    return look;
+}
+
+void Lightbox::crop(bool on)
+{
+    m_cropping = on && m_panel->isVisible();
+    m_cropButton->setChecked(m_cropping);
+    m_cropShape->setVisible(m_cropping);
+    m_cropDrag = NoDrag;
+    setCursor(m_cropping ? Qt::CrossCursor : m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
+    arrange();
+    m_fittedOf.clear();
+    render();           // (the whole photo while cropping; what is kept of it after)
+    update();
+}
+
+// The shape the crop is held to, in the crop's own terms: its share of the photo's width over
+// its share of the height. (The photo's own shape is 1; a square is the photo's height over its width.)
+double Lightbox::cropShares(bool shift) const
+{
+    const QRect photo = photoRect();
+    const double shape = photo.height() > 0 ? double(photo.width()) / photo.height() : 1.5;
+    if (m_cropRatio < 0 || (m_cropRatio == 0 && shift))
+        return 1.0;
+    return m_cropRatio > 0 ? m_cropRatio / shape : 0.0;
+}
+
+void Lightbox::holdCropTo(double ratio)
+{
+    m_cropRatio = ratio;
+    const double k = cropShares(false);
+    if (k > 0) {
+        // the largest of that shape inside what is kept now, about its middle
+        double w = m_crop[2] - m_crop[0], h = m_crop[3] - m_crop[1];
+        const double cx = 0.5 * (m_crop[0] + m_crop[2]), cy = 0.5 * (m_crop[1] + m_crop[3]);
+        if (w / h > k)
+            w = h * k;
+        else
+            h = w / k;
+        const double kept[4] = {cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2};
+        std::copy(kept, kept + 4, m_crop);
+        lookChanged();
+    }
+    update();
+}
+
+// The crop as the mouse now has it: a new one drawn from where it was pressed, the old one
+// moved, or one or two of its edges pulled, held to its shape if it is held to one.
+void Lightbox::dragCrop(const QPointF &to, bool shift)
+{
+    const double least = 0.03, k = cropShares(shift);
+    double x0 = m_cropWas[0], y0 = m_cropWas[1], x1 = m_cropWas[2], y1 = m_cropWas[3];
+    if (m_cropDrag == MoveCrop) {
+        const double dx = qBound(-x0, to.x() - m_cropStart.x(), 1 - x1), dy = qBound(-y0, to.y() - m_cropStart.y(), 1 - y1);
+        const double moved[4] = {x0 + dx, y0 + dy, x1 + dx, y1 + dy};
+        std::copy(moved, moved + 4, m_crop);
+        return;
+    }
+    int edges = m_cropEdges;
+    if (m_cropDrag == NewCrop) {
+        x0 = x1 = m_cropStart.x();
+        y0 = y1 = m_cropStart.y();
+        edges = (to.x() < m_cropStart.x() ? Left : Right) | (to.y() < m_cropStart.y() ? Top : Bottom);
+    }
+    const double px = qBound(0.0, to.x(), 1.0), py = qBound(0.0, to.y(), 1.0);
+    if (edges & Left)
+        x0 = qMin(px, x1 - least);
+    if (edges & Right)
+        x1 = qMax(px, x0 + least);
+    if (edges & Top)
+        y0 = qMin(py, y1 - least);
+    if (edges & Bottom)
+        y1 = qMax(py, y0 + least);
+    if (k > 0) {
+        double w = x1 - x0, h = y1 - y0;
+        const bool across = edges & (Left | Right), down = edges & (Top | Bottom);
+        if (across && down) {       // a corner: the one opposite stays where it is
+            w = qMax(w, h * k);
+            const double roomAcross = (edges & Left) ? x1 : 1 - x0, roomDown = (edges & Top) ? y1 : 1 - y0;
+            w = qMin(w, qMin(roomAcross, roomDown * k));
+            h = w / k;
+            if (edges & Left)
+                x0 = x1 - w;
+            else
+                x1 = x0 + w;
+            if (edges & Top)
+                y0 = y1 - h;
+            else
+                y1 = y0 + h;
+        } else if (across) {        // a side: it grows and shrinks about its middle the other way
+            const double cy = 0.5 * (m_cropWas[1] + m_cropWas[3]);
+            h = qMin(w / k, 2 * qMin(cy, 1 - cy));
+            w = h * k;
+            if (edges & Left)
+                x0 = x1 - w;
+            else
+                x1 = x0 + w;
+            y0 = cy - h / 2;
+            y1 = cy + h / 2;
+        } else if (down) {
+            const double cx = 0.5 * (m_cropWas[0] + m_cropWas[2]);
+            w = qMin(h * k, 2 * qMin(cx, 1 - cx));
+            h = w / k;
+            if (edges & Top)
+                y0 = y1 - h;
+            else
+                y1 = y0 + h;
+            x0 = cx - w / 2;
+            x1 = cx + w / 2;
+        }
+    }
+    const double pulled[4] = {x0, y0, x1, y1};
+    std::copy(pulled, pulled + 4, m_crop);
+}
+
+void Lightbox::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton || !m_cropping || m_cropDrag == NoDrag)
+        return;
+    if (m_cropDrag == NewCrop && !m_cropMoved) {        // a click beside what is kept, without a drag: all of it again
+        const double all[4] = {0, 0, 1, 1};
+        std::copy(all, all + 4, m_crop);
+    }
+    m_cropDrag = NoDrag;
+    lookChanged();
+    update();
+}
+
 void Lightbox::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton)
         return;
     // A click beside the photo puts the lightbox away.
-    const QRect area = pictureArea();
-    QRect photo = area;
-    if (!m_fitted.isNull()) {
-        const QSize size = m_fitted.size() / m_fitted.devicePixelRatio();
-        photo = QRect(area.center() - QPoint(size.width() / 2, size.height() / 2), size);
+    const QRect photo = photoRect();
+    const bool video = !m_files.isEmpty() && m_files[m_index].type == FileType::Video;
+    const QPointF share((event->pos().x() - photo.left()) / double(qMax(1, photo.width())), (event->pos().y() - photo.top()) / double(qMax(1, photo.height())));
+    if (m_cropping && showsAdjusted() && photo.adjusted(-12, -12, 12, 12).contains(event->pos())) {
+        // What of the crop is under the mouse: an edge or a corner (pulled), its inside (moved), or the rest of the photo (a new one).
+        const QRectF kept(photo.left() + m_crop[0] * photo.width(), photo.top() + m_crop[1] * photo.height(),
+                          (m_crop[2] - m_crop[0]) * photo.width(), (m_crop[3] - m_crop[1]) * photo.height());
+        const QPointF at = event->pos();
+        const double reach = 10;
+        const bool beside = at.x() > kept.left() - reach && at.x() < kept.right() + reach && at.y() > kept.top() - reach && at.y() < kept.bottom() + reach;
+        int edges = 0;
+        if (beside) {
+            edges |= qAbs(at.x() - kept.left()) <= reach ? Left : qAbs(at.x() - kept.right()) <= reach ? Right : 0;
+            edges |= qAbs(at.y() - kept.top()) <= reach ? Top : qAbs(at.y() - kept.bottom()) <= reach ? Bottom : 0;
+        }
+        Look now;
+        std::copy(m_crop, m_crop + 4, now.crop);
+        m_cropDrag = edges ? ResizeCrop : (kept.contains(at) && now.isCropped()) ? MoveCrop : NewCrop;
+        m_cropEdges = edges;
+        m_cropStart = QPointF(qBound(0.0, share.x(), 1.0), qBound(0.0, share.y(), 1.0));
+        std::copy(m_crop, m_crop + 4, m_cropWas);
+        m_cropMoved = false;
+        update();
+        return;
+    }
+    if (m_loupe && !video && (photo.contains(event->pos()) || m_pinned)) {
+        // The magnifying glass stays where it is clicked, for the sliders to be moved under it; a click again lets it go.
+        m_pinned = !m_pinned && photo.contains(event->pos());
+        m_pinAt = share;
+        update();
+        return;
     }
     if (!photo.contains(event->pos()) && event->pos().y() < m_name->y() - 8)
         shut();
     else if (photo.contains(event->pos()) && !m_files.isEmpty() && m_files[m_index].type == FileType::Video)
         play();         // a click on a video's still plays it
+}
+
+void Lightbox::clipping(bool on)
+{
+    m_clipping = on;
+    m_clip->setChecked(on);
+    m_fittedOf.clear();         // (what is clipped is found when the picture is fitted)
+    update();
 }
 
 // ---- the magnifying glass -----------------------------------------------------------------
@@ -889,6 +1189,7 @@ void Lightbox::magnify(bool on)
     m_loupe = on && can;
     m_magnify->setChecked(m_loupe);
     setCursor(m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
+    m_pinned = false;
     if (!m_loupe) {
         m_whole = QImage();         // (it is large: not kept for a glass that is put away)
         m_wholeOf.clear();
@@ -906,7 +1207,7 @@ QString Lightbox::wholeKey() const
     if (f.type != FileType::Raw || f.isExport)
         return f.filepath;
     const bool asItWas = m_beforeOn && showsAdjusted(), cleaned = !asItWas && m_cleaned && m_cleanOf == f.filepath;
-    const Look look = asItWas ? Look() : m_panel->isVisible() ? slidersLook() : m_project->look(f.filepath);
+    const Look look = asItWas ? Look() : shownLook();
     return f.filepath + (cleaned ? QStringLiteral("\ncleaned\n") : QStringLiteral("\nas it is\n"))
            + QString::fromUtf8(QJsonDocument(look.toJson()).toJson(QJsonDocument::Compact));
 }
@@ -931,7 +1232,7 @@ void Lightbox::askWhole()
     } else {
         const bool asItWas = m_beforeOn && showsAdjusted();
         const std::shared_ptr<CleanedLight> cleaned = !asItWas && m_cleaned && m_cleanOf == file ? m_cleaned : nullptr;
-        const Look look = asItWas ? Look() : m_panel->isVisible() ? slidersLook() : m_project->look(file);
+        const Look look = asItWas ? Look() : shownLook();
         const Brightness mode = cleanBrightness();
         work = [=] {
             std::shared_ptr<CleanedLight> light = cleaned;
@@ -961,6 +1262,15 @@ void Lightbox::askWhole()
 void Lightbox::mouseMoveEvent(QMouseEvent *event)
 {
     m_pointer = event->pos();
+    if (m_cropping && m_cropDrag != NoDrag) {
+        const QRect photo = photoRect();
+        const QPointF to((m_pointer.x() - photo.left()) / double(qMax(1, photo.width())), (m_pointer.y() - photo.top()) / double(qMax(1, photo.height())));
+        if (m_cropMoved || qAbs(to.x() - m_cropStart.x()) * photo.width() > 3 || qAbs(to.y() - m_cropStart.y()) * photo.height() > 3) {
+            m_cropMoved = true;
+            dragCrop(to, event->modifiers() & Qt::ShiftModifier);
+        }
+        update();
+    }
     if (m_loupe)
         update();
 }
@@ -1038,7 +1348,12 @@ void Lightbox::arrange()
     const int mid = (16 + infoY) / 2;
     m_prev->setGeometry(12, mid - 40, 46, 80);
     m_next->setGeometry(w - 58, mid - 40, 46, 80);
-    m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panel->sizeHint().height(), qMax(100, infoY - 80)));
+    // (the meter is the first thing to go where the window is too short for the whole panel)
+    m_histogram->setVisible(true);
+    const int tall = qMax(100, infoY - 80);
+    if (m_panel->sizeHint().height() > tall)
+        m_histogram->setVisible(false);
+    m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panel->sizeHint().height(), tall));
 }
 
 void Lightbox::resizeEvent(QResizeEvent *)
@@ -1094,10 +1409,38 @@ void Lightbox::paintEvent(QPaintEvent *)
         m_fitted.setDevicePixelRatio(dpr);
         m_fittedOf = shown;
         m_fittedIn = area.size();
+        if (!video && m_panel->isVisible())
+            m_histogram->setPicture(fitted);
+        m_clipped = QPixmap();
+        if (m_clipping && !video) {
+            const QImage rgb = fitted.convertToFormat(QImage::Format_RGB32);
+            QImage over(rgb.size(), QImage::Format_ARGB32_Premultiplied);
+            over.fill(Qt::transparent);
+            bool any = false;
+            for (int y = 0; y < rgb.height(); ++y) {
+                const QRgb *from = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+                QRgb *to = reinterpret_cast<QRgb *>(over.scanLine(y));
+                for (int x = 0; x < rgb.width(); ++x) {
+                    if (clippedOver(from[x])) {
+                        to[x] = qRgba(255, 30, 30, 255);
+                        any = true;
+                    } else if (clippedUnder(from[x])) {
+                        to[x] = qRgba(40, 110, 255, 255);
+                        any = true;
+                    }
+                }
+            }
+            if (any) {
+                m_clipped = QPixmap::fromImage(over);
+                m_clipped.setDevicePixelRatio(dpr);
+            }
+        }
     }
     const QSize size = m_fitted.size() / dpr;
     const QRect at(area.center() - QPoint(size.width() / 2, size.height() / 2), size);
     p.drawPixmap(at.topLeft(), m_fitted);
+    if (m_clipping && !m_clipped.isNull())
+        p.drawPixmap(at.topLeft(), m_clipped);
     if (video) {
         // what says it is a video, and that it plays: a triangle in a ring, and a line under it
         const int r = qBound(24, qMin(at.width(), at.height()) / 8, 64);
@@ -1133,12 +1476,37 @@ void Lightbox::paintEvent(QPaintEvent *)
     // The magnifying glass: round the pointer, the place under it and those about it, from the
     // whole picture, each as large as m_zoom of the screen's dots. Until the whole picture is
     // here it is what is on the screen made larger, which is soft, and says so.
-    if (m_loupe && !video && at.contains(m_pointer)) {
+    // While cropping: the part that is kept (or the one being drawn), the rest dimmed.
+    if (m_cropping && showsAdjusted() && !video) {
+        const double x0 = m_crop[0], y0 = m_crop[1], x1 = m_crop[2], y1 = m_crop[3];
+        const QRect kept(at.left() + int(x0 * at.width()), at.top() + int(y0 * at.height()), int((x1 - x0) * at.width()), int((y1 - y0) * at.height()));
+        QRegion rest(at);
+        rest -= kept;
+        p.save();
+        p.setClipRegion(rest);
+        p.fillRect(at, QColor(0, 0, 0, 150));
+        p.restore();
+        p.setPen(QPen(QColor(scheme().accent), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(kept.adjusted(0, 0, -1, -1));
+        // (what can be pulled: the corners and the middles of the sides)
+        p.setBrush(QColor(scheme().accent));
+        p.setPen(QPen(QColor(scheme().ground), 1));
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (i == 1 && j == 1)
+                    continue;
+                p.drawRect(QRect(kept.left() + i * (kept.width() - 1) / 2 - 4, kept.top() + j * (kept.height() - 1) / 2 - 4, 8, 8));
+            }
+        }
+    }
+    const QPoint glassAt = m_pinned ? QPoint(at.left() + int(m_pinAt.x() * at.width()), at.top() + int(m_pinAt.y() * at.height())) : m_pointer;
+    if (m_loupe && !video && !m_cropping && at.contains(glassAt)) {
         askWhole();
         const bool whole = m_wholeOf == wholeKey() && !m_whole.isNull();
         const int r = qBound(90, qMin(width(), height()) / 5, 220);
-        const QRect glass(m_pointer - QPoint(r, r), QSize(2 * r, 2 * r));
-        const double u = (m_pointer.x() - at.left() + 0.5) / at.width(), v = (m_pointer.y() - at.top() + 0.5) / at.height();
+        const QRect glass(glassAt - QPoint(r, r), QSize(2 * r, 2 * r));
+        const double u = (glassAt.x() - at.left() + 0.5) / at.width(), v = (glassAt.y() - at.top() + 0.5) / at.height();
         QPainterPath round;
         round.addEllipse(glass);
         p.save();
@@ -1165,7 +1533,7 @@ void Lightbox::paintEvent(QPaintEvent *)
         tag.setPixelSize(12);
         tag.setBold(true);
         p.setFont(tag);
-        const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
+        const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) + (m_pinned ? tr("  (held: click to let go)") : QString()) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
         const QRect box(glass.center().x() - (p.fontMetrics().horizontalAdvance(text) + 14) / 2, glass.bottom() + 6, p.fontMetrics().horizontalAdvance(text) + 14, 20);
         p.fillRect(box, QColor(0, 0, 0, 200));
         p.setPen(QColor(scheme().mark));

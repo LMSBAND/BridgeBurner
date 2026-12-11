@@ -1264,6 +1264,44 @@ static void test_light()
     Look grey;
     grey.saturation = -1;
     CHECK_EQ(colourOf(developed(rgb, frame, 1.0, grey), loud), 0);
+    // the black and white points, and the crop: kept with the Look; a crop to nothing is none
+    {
+        Look kept;
+        kept.blacks = 0.4;
+        kept.whites = -0.2;
+        kept.crop[0] = 0.25;
+        kept.crop[3] = 0.5;
+        CHECK(!kept.isPlain() && kept.isCropped());
+        const Look again = Look::fromJson(kept.toJson());
+        CHECK(again.blacks == 0.4 && again.whites == -0.2 && again.crop[0] == 0.25 && again.crop[1] == 0 && again.crop[2] == 1 && again.crop[3] == 0.5);
+        QJsonObject none = kept.toJson();
+        none["crop"] = QJsonArray{0.5, 0.5, 0.505, 0.9};
+        CHECK(!Look::fromJson(none).isCropped());
+        Grid flat[3] = {Grid(64, 48, 0.2f), Grid(64, 48, 0.2f), Grid(64, 48, 0.2f)};
+        RawFrame plain;
+        const QImage whole = developed(flat, plain, 1.0, Look()), part = developed(flat, plain, 1.0, kept);
+        CHECK(whole.size() == QSize(64, 48) && part.size() == QSize(48, 24));
+        Look dark, bright;
+        dark.blacks = 1;
+        bright.whites = 1;
+        CHECK(qGreen(developed(flat, plain, 1.0, dark).pixel(5, 5)) < qGreen(whole.pixel(5, 5)));
+        CHECK(qGreen(developed(flat, plain, 1.0, bright).pixel(5, 5)) > qGreen(whole.pixel(5, 5)));
+    }
+    // film: what is bright rolls off instead of clipping and leans warm, what is dark leans cool; turned down, the other way
+    {
+        Grid bright[3] = {Grid(8, 8, 0.95f), Grid(8, 8, 0.95f), Grid(8, 8, 0.95f)}, dim[3] = {Grid(8, 8, 0.03f), Grid(8, 8, 0.03f), Grid(8, 8, 0.03f)};
+        RawFrame plain;
+        Look warm, cool;
+        warm.film = 1;
+        cool.film = -1;
+        CHECK(Look::fromJson(warm.toJson()).film == 1 && !warm.isPlain());
+        const QRgb top = developed(bright, plain, 1.0, warm).pixel(3, 3), asIs = developed(bright, plain, 1.0, Look()).pixel(3, 3);
+        CHECK(qGreen(top) < qGreen(asIs) && qRed(top) > qBlue(top));
+        const QRgb bottom = developed(dim, plain, 1.0, warm).pixel(3, 3);
+        CHECK(qBlue(bottom) > qRed(bottom) && qGreen(bottom) > qGreen(developed(dim, plain, 1.0, Look()).pixel(3, 3)));
+        const QRgb other = developed(bright, plain, 1.0, cool).pixel(3, 3);
+        CHECK(qBlue(other) > qRed(other));
+    }
     // vignette: the corners darker and the middle as it was; turned down, the corners lighter
     {
         Grid flat[3] = {Grid(64, 48, 0.2f), Grid(64, 48, 0.2f), Grid(64, 48, 0.2f)};
@@ -1788,6 +1826,120 @@ static void test_adjust()
         CHECK(said);
         CHECK(waitFor([&] { return said->toolTip().contains(QString::fromUtf8("1024 \u00D7 768")); }, 10000));
         CHECK(said->isVisible() && !said->text().isEmpty());
+    }
+    // the meter: how the light is spread, and what is clipped; L paints the clipped parts over the photo
+    {
+        QImage made(100, 50, QImage::Format_RGB32);
+        made.fill(qRgb(120, 60, 200));
+        for (int x = 0; x < 10; ++x) {
+            for (int y = 0; y < 50; ++y) {
+                made.setPixel(x, y, qRgb(0, 1, 0));             // a tenth of it black
+                if (x < 5)
+                    made.setPixel(99 - x, y, qRgb(255, 90, 10));        // a twentieth full in red
+            }
+        }
+        const Tally tally = tallyOf(made);
+        CHECK_EQ(int(tally.counted), 5000);
+        CHECK_EQ(int(tally.red[120]), 4250);
+        CHECK_EQ(int(tally.blue[200]), 4250);
+        CHECK(std::fabs(tally.under - 0.10) < 1e-9 && std::fabs(tally.over - 0.05) < 1e-9);
+        CHECK(tallyOf(QImage()).counted == 0);
+        auto *clip = box.findChild<QPushButton *>("clipping");
+        CHECK(clip && !box.showsClipping());
+        key(&box, Qt::Key_L);
+        CHECK(box.showsClipping() && clip->isChecked());
+        wait(300);
+        shot(&window, "9-clipping");
+        // (in a window tall enough for it the meter is at the top of the panel; in a short one it gives way)
+        auto *meter = box.findChild<QWidget *>("histogram");
+        CHECK(meter && !meter->isVisible());
+        window.resize(1200, 1000);
+        box.setGeometry(window.rect());
+        wait(400);
+        CHECK(meter->isVisible());
+        shot(&window, "9-meter");
+        window.resize(1200, 800);
+        box.setGeometry(window.rect());
+        wait(300);
+        key(&box, Qt::Key_L);
+        CHECK(!box.showsClipping() && !clip->isChecked());
+    }
+    // R: cropping. The whole photo with the kept part marked; a drag marks another, which is kept with the Look.
+    {
+        auto *cropButton = box.findChild<QPushButton *>("crop");
+        CHECK(cropButton && !box.cropping());
+        key(&box, Qt::Key_R);
+        CHECK(box.cropping() && cropButton->isChecked());
+        wait(800);
+        const QPoint from(box.width() / 2 - 200, box.height() / 2 - 120), to(box.width() / 2 - 20, box.height() / 2 + 20);
+        const auto mouse = [&](QEvent::Type type, const QPoint &at, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent e(type, at, box.mapToGlobal(at), button, held, Qt::NoModifier);
+            QApplication::sendEvent(&box, &e);
+        };
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        wait(100);
+        shot(&window, "9-cropping");
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        key(&box, Qt::Key_R);
+        CHECK(!box.cropping());
+        wait(900);
+        const Look cropped = Project(path).look(file);
+        CHECK(cropped.isCropped() && cropped.crop[0] < cropped.crop[2] && cropped.crop[0] > 0.2 && cropped.crop[2] < 0.85 && cropped.crop[3] < 0.75);
+        shot(&window, "9-cropped");
+        // its right side pulled further right: only that side moves; then the whole of it dragged down a little
+        key(&box, Qt::Key_R);
+        wait(700);
+        const QPoint side(to.x(), (from.y() + to.y()) / 2), inside((from.x() + to.x()) / 2, (from.y() + to.y()) / 2);
+        mouse(QEvent::MouseButtonPress, side, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseMove, side + QPoint(60, 30), Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, side + QPoint(60, 30), Qt::LeftButton, Qt::NoButton);
+        wait(700);
+        Look pulled = Project(path).look(file);
+        CHECK(pulled.crop[2] > cropped.crop[2] + 0.05 && std::fabs(pulled.crop[0] - cropped.crop[0]) < 1e-6 && std::fabs(pulled.crop[3] - cropped.crop[3]) < 1e-6);
+        mouse(QEvent::MouseButtonPress, inside, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseMove, inside + QPoint(0, 40), Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, inside + QPoint(0, 40), Qt::LeftButton, Qt::NoButton);
+        wait(700);
+        const Look moved = Project(path).look(file);
+        CHECK(moved.crop[1] > pulled.crop[1] + 0.05 && std::fabs((moved.crop[3] - moved.crop[1]) - (pulled.crop[3] - pulled.crop[1])) < 1e-6
+              && std::fabs(moved.crop[0] - pulled.crop[0]) < 1e-6);
+        // held to a square: as many of the photo's dots across as down (the photo is 4 : 3)
+        auto *shape = box.findChild<QComboBox *>("cropShape");
+        CHECK(shape && shape->isVisible());
+        const int square = shape->findText("1 : 1");
+        shape->setCurrentIndex(square);
+        emit shape->activated(square);
+        wait(700);
+        const Look held = Project(path).look(file);
+        CHECK(std::fabs((held.crop[2] - held.crop[0]) * 4 - (held.crop[3] - held.crop[1]) * 3) < 0.02);
+        // ...and it stays one when a corner is pulled
+        const QPoint corner(box.width() / 2 - 200, box.height() / 2 - 120);
+        mouse(QEvent::MouseButtonPress, QPoint(300, 300), Qt::LeftButton, Qt::LeftButton);        // (beside it: a new one)
+        mouse(QEvent::MouseMove, QPoint(420, 330), Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, QPoint(420, 330), Qt::LeftButton, Qt::NoButton);
+        wait(700);
+        const Look drawn = Project(path).look(file);
+        CHECK(drawn.isCropped() && std::fabs((drawn.crop[2] - drawn.crop[0]) * 4 - (drawn.crop[3] - drawn.crop[1]) * 3) < 0.02);
+        Q_UNUSED(corner);
+        shape->setCurrentIndex(0);
+        emit shape->activated(0);
+        // a click beside it, without a drag: all of the photo again
+        mouse(QEvent::MouseButtonPress, QPoint(230, 200), Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, QPoint(230, 200), Qt::LeftButton, Qt::NoButton);
+        key(&box, Qt::Key_R);
+        wait(900);
+        CHECK(!Project(path).look(file).isCropped());
+        // the magnifying glass stays where it is clicked, and is let go by another click
+        key(&box, Qt::Key_Z);
+        CHECK(!box.glassPinned());
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, from, Qt::LeftButton, Qt::NoButton);
+        CHECK(box.glassPinned() && box.isOpen());
+        mouse(QEvent::MouseButtonPress, to, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        CHECK(!box.glassPinned());
+        key(&box, Qt::Key_Z);
     }
     // Z: the magnifying glass. The whole picture is made for it (every place the file has), and
     // again when what is shown is another picture; put away, it is let go.

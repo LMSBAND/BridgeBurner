@@ -23,6 +23,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStringList>
 
 #include <cstdio>
@@ -339,7 +341,9 @@ int main(int argc, char **argv)
             std::printf("%s\n", qPrintable(light.error));
             return 1;
         }
-        return developed(light.srgb, light.frame, light.gain, Look()).save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
+        // (a Look may be given, as the project keeps it: '{"film": 0.7}')
+        const Look look = argc > 4 ? Look::fromJson(QJsonDocument::fromJson(argv[4]).object()) : Look();
+        return developed(light.srgb, light.frame, light.gain, look).save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
     }
     // bb-cleancheck --picture file.arw out.png: the file cleaned, sharpened and developed, start to finish
     if (QString::fromLocal8Bit(argv[1]) == "--picture" && argc > 3) {

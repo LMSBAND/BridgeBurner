@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 
+class QComboBox;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -31,6 +32,7 @@ class QTimer;
 
 namespace bb {
 
+class Histogram;        // the meter in the sliders' panel: how the shown picture's light is spread
 class Loader;
 class Toaster;
 struct CleanedLight;
@@ -47,6 +49,9 @@ public:
     void reload();      // the photo again: it may have been edited in darktable meanwhile
     QString currentFile() const { return m_files.value(m_index).filepath; }
     bool magnifying() const { return m_loupe; }
+    bool showsClipping() const { return m_clipping; }
+    bool cropping() const { return m_cropping; }
+    bool glassPinned() const { return m_pinned; }
     QSize magnifiedFrom() const { return m_wholeOf.isEmpty() ? QSize() : m_whole.size(); }     // the whole picture the glass shows a piece of, once it is here
 
 signals:
@@ -61,6 +66,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void leaveEvent(QEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -80,6 +86,13 @@ private:
     void dropClean();
     void cleanState();          // what the panel says of the cleaning, and what its button does
     void before(bool on);       // the photo as it was, shown in place of what was made of it
+    void crop(bool on);         // cropping: the whole photo with the kept part marked, to be drawn again with the mouse
+    Look shownLook() const;     // the Look what is on the screen is developed with
+    QRect photoRect() const;    // where the fitted picture is in the lightbox
+    double cropShares(bool shift) const;        // the shape held to, as the crop's share of the width over its share of the height (0: any)
+    void dragCrop(const QPointF &to, bool shift);
+    void holdCropTo(double ratio);              // another shape picked: the crop made that shape, about its middle
+    void clipping(bool on);     // what is clipped painted over the photo: red where a colour is full, blue where nothing is left
     void magnify(bool on);      // the magnifying glass: under the pointer, the photo's own places, one to a screen's dot (or more)
     QString wholeKey() const;   // which whole picture the glass wants now: the file, cleaned or not, and with what Look
     void askWhole();            // ...asked for, if it is not here and not on its way
@@ -118,8 +131,25 @@ private:
     QPushButton *m_close, *m_prev, *m_next, *m_cull, *m_keep, *m_gimp, *m_darktable, *m_quick, *m_play;
     QWidget *m_actions;
 
-    enum { Sliders = 9 };
-    QPushButton *m_adjust, *m_cleanButton, *m_before, *m_magnify;
+    enum { Sliders = 12 };
+    QPushButton *m_adjust, *m_cleanButton, *m_before, *m_magnify, *m_clip;
+    Histogram *m_histogram;
+    QPushButton *m_cropButton;
+    bool m_cropping = false;
+    double m_crop[4] = {0, 0, 1, 1};    // the shown file's crop, as its Look has it
+    enum { NoDrag, NewCrop, MoveCrop, ResizeCrop };
+    enum { Left = 1, Right = 2, Top = 4, Bottom = 8 };
+    int m_cropDrag = NoDrag;            // what the mouse is doing to the crop
+    int m_cropEdges = 0;                // ...and to which of its edges
+    QPointF m_cropStart;                // where that began (as shares of the photo)
+    double m_cropWas[4] = {0, 0, 1, 1}; // ...and the crop as it then was
+    bool m_cropMoved = false;
+    double m_cropRatio = 0;             // the shape it is held to: width over height; 0 any, -1 the photo's own
+    QComboBox *m_cropShape;
+    bool m_pinned = false;              // the magnifying glass stays where it was clicked
+    QPointF m_pinAt;                    // ...there (as shares of the photo)
+    bool m_clipping = false;
+    QPixmap m_clipped;                  // what is clipped of the fitted picture, to lay over it
     QWidget *m_panel;
     QSlider *m_sliders[Sliders] = {};
     QLabel *m_headings[2] = {};         // "Light", "Colour"
