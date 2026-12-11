@@ -254,6 +254,52 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    // bb-cleancheck --mosaic file.arw out.f32: the file's mosaic cleaned as the app cleans it (black taken off, as floats), and how long that took
+    if (QString::fromLocal8Bit(argv[1]) == "--mosaic" && argc > 3) {
+        RawFile file(QString::fromLocal8Bit(argv[2]));
+        if (!file.isOpen())
+            return 1;
+        const Grid mosaic = mosaicOf(file.frame());
+        QElapsedTimer t;
+        t.start();
+        const NoiseModel noise = measureNoise(planesOf(mosaic, file.frame()), whiteOf(file.frame()));
+        const Grid cleaned = cleanedMosaic(mosaic, file.frame(), noise);
+        std::printf("cleaned %dx%d with a=%.4f b=%.2f in %.2f s\n", cleaned.w, cleaned.h, noise.a, noise.b, t.elapsed() / 1000.0);
+        QFile out(QString::fromLocal8Bit(argv[3]));
+        if (!out.open(QIODevice::WriteOnly))
+            return 1;
+        out.write(reinterpret_cast<const char *>(cleaned.v.data()), qint64(cleaned.v.size() * sizeof(float)));
+        return 0;
+    }
+    // bb-cleancheck --who file.arw out.png: which way each place was cleaned (as the sensor has it):
+    // blue where the surfaces had enough to go on, orange where the look-alikes were sent for
+    if (QString::fromLocal8Bit(argv[1]) == "--who" && argc > 3) {
+        RawFile file(QString::fromLocal8Bit(argv[2]));
+        if (!file.isOpen())
+            return 1;
+        const Planes planes = planesOf(mosaicOf(file.frame()), file.frame());
+        const Planes Y = stabilised(planes, measureNoise(planes, whiteOf(file.frame())));
+        Grid den;
+        std::vector<double> shares;
+        surfaces(Y, &den, 4, 1.5, 6.0, &shares, 1);
+        QImage map(den.w, den.h, QImage::Format_RGB888);
+        size_t enough = 0;
+        for (int y = 0; y < den.h; ++y) {
+            uchar *line = map.scanLine(y);
+            for (int x = 0; x < den.w; ++x) {
+                const bool surface = den.at(y, x) >= 1024;
+                enough += surface;
+                line[3 * x] = surface ? 0x25 : 0xf4;
+                line[3 * x + 1] = surface ? 0x7d : 0x72;
+                line[3 * x + 2] = surface ? 0xe0 : 0x30;
+            }
+        }
+        std::printf("surfaces had enough at %.1f%% of places; shares:", 100.0 * double(enough) / double(den.v.size()));
+        for (double v : shares)
+            std::printf(" %.3f", v);
+        std::printf("\n");
+        return map.save(QString::fromLocal8Bit(argv[3])) ? 0 : 1;
+    }
     // bb-cleancheck --facts file...: what each file says of how it was taken, as the lightbox says it
     if (QString::fromLocal8Bit(argv[1]) == "--facts" && argc > 2) {
         for (int i = 2; i < argc; ++i) {

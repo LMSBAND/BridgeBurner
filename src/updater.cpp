@@ -1,5 +1,6 @@
 #include "updater.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -9,6 +10,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QVersionNumber>
 
 #include <cstdio>
@@ -84,8 +86,11 @@ Release parseRelease(const QByteArray &json)
 
 QString updateFileName()
 {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN)
     return QStringLiteral("BridgeBurner-Setup-x86_64.exe");
+#elif defined(Q_OS_MAC)
+    // (the one this program was built as: an Intel one stays an Intel one, which runs on every Mac it ran on)
+    return QSysInfo::buildCpuArchitecture() == QLatin1String("arm64") ? QStringLiteral("BridgeBurner-arm64.dmg") : QStringLiteral("BridgeBurner-x86_64.dmg");
 #else
     return QStringLiteral("BridgeBurner-x86_64.AppImage");
 #endif
@@ -120,9 +125,82 @@ QByteArray sha256Of(const QString &file)
     return hash.result().toHex();
 }
 
+QString macBundle()
+{
+    QDir dir(QCoreApplication::applicationDirPath());       // X.app/Contents/MacOS
+    if (dir.dirName() != "MacOS" || !dir.cdUp() || dir.dirName() != "Contents" || !dir.cdUp() || !dir.dirName().endsWith(".app"))
+        return QString();
+    const QString path = dir.absolutePath();
+    if (path.startsWith("/Volumes/") || path.contains("/AppTranslocation/"))
+        return QString();
+    return path;
+}
+
+#ifdef Q_OS_MAC
+namespace {
+bool ran(const QString &program, const QStringList &args, QString *said = nullptr)
+{
+    QProcess p;
+    p.setProcessChannelMode(QProcess::MergedChannels);
+    p.start(program, args);
+    const bool ok = p.waitForStarted(10000) && p.waitForFinished(300000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    if (said)
+        *said = QString::fromLocal8Bit(p.readAll()).trimmed();
+    return ok;
+}
+}  // namespace
+
+bool replaceBundle(const QString &diskImage, const QString &bundle, bool signedOnly, QString *why)
+{
+    const QString name = QFileInfo(bundle).fileName(), fresh = bundle + ".new", old = bundle + ".old";
+    const QString mount = QDir::tempPath() + "/bridgeburner-update-" + QString::number(QCoreApplication::applicationPid());
+    QDir(fresh).removeRecursively();
+    QDir(old).removeRecursively();
+    QString said;
+    if (bundle.isEmpty() || !ran("/usr/bin/hdiutil", {"attach", diskImage, "-nobrowse", "-readonly", "-mountpoint", mount}, &said)) {
+        *why = QStringLiteral("The disk image could not be opened. %1").arg(said);
+        return false;
+    }
+    // (the app in it: Bridge Burner's, whatever this one's folder was renamed to)
+    QString inside = mount + "/BridgeBurner.app";
+    if (!QFileInfo(inside).isDir()) {
+        const QStringList apps = QDir(mount).entryList({"*.app"}, QDir::Dirs | QDir::NoDotAndDotDot);
+        inside = apps.isEmpty() ? QString() : mount + "/" + apps.first();
+    }
+    bool ok = !inside.isEmpty() && ran("/usr/bin/ditto", {inside, fresh}, &said);
+    if (!ok)
+        *why = QStringLiteral("The new Bridge Burner could not be copied beside this one. %1").arg(said);
+    ran("/usr/bin/hdiutil", {"detach", mount, "-quiet"});
+    if (ok && signedOnly && !ran("/usr/bin/codesign", {"--verify", "--deep", "--strict", fresh}, &said)) {
+        ok = false;
+        *why = QStringLiteral("The new Bridge Burner's signature does not hold, so it was not installed. %1").arg(said);
+    }
+    // This one out of the way, the new one in its place; this one back if that fails.
+    if (ok && !QDir().rename(bundle, old)) {
+        ok = false;
+        *why = QStringLiteral("Could not replace %1.").arg(name);
+    }
+    if (ok && !QDir().rename(fresh, bundle)) {
+        QDir().rename(old, bundle);
+        ok = false;
+        *why = QStringLiteral("Could not replace %1.").arg(name);
+    }
+    QDir(fresh).removeRecursively();
+    QDir(old).removeRecursively();
+    QFile::remove(diskImage);
+    return ok;
+}
+#else
+bool replaceBundle(const QString &, const QString &, bool, QString *why)
+{
+    *why = QStringLiteral("Only a Mac has an app to replace.");
+    return false;
+}
+#endif
+
 QString updateTarget()
 {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
     return QDir::tempPath() + "/" + updateFileName();
 #else
     return qEnvironmentVariable("APPIMAGE") + ".new";
@@ -148,8 +226,12 @@ bool lookForUpdate(Update *update, QString *why, const Tick &tick)
     update->url = release.files.value(update->name);
     update->size = release.sizes.value(update->name);
     update->sumsUrl = release.files.value("SHA256SUMS");
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN)
     const bool swappable = true;
+#elif defined(Q_OS_MAC)
+    // The app where it was dragged to, if that is somewhere this person may write (Applications is, for whoever put it there).
+    const QString bundle = macBundle();
+    const bool swappable = !bundle.isEmpty() && QFileInfo(bundle).isWritable() && QFileInfo(QFileInfo(bundle).absolutePath()).isWritable();
 #else
     // Only an AppImage is one file that can be swapped for another: a build from
     // source or an unpacked folder is shown where the new one is.
@@ -183,6 +265,9 @@ bool fetchUpdate(const Update &update, QString *file, QString *why, const Tick &
 
 bool putInPlace(const QString &file, QString *why)
 {
+#ifdef Q_OS_MAC
+    return replaceBundle(file, macBundle(), true, why);
+#endif
     const QString image = qEnvironmentVariable("APPIMAGE");
     QFile::setPermissions(file, QFile::permissions(image) | QFile::ExeOwner | QFile::ReadOwner | QFile::WriteOwner);
     if (image.isEmpty() || std::rename(QFile::encodeName(file).constData(), QFile::encodeName(image).constData()) != 0) {

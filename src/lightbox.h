@@ -63,6 +63,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void changeEvent(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
@@ -95,6 +96,7 @@ private:
     void gimpWith(const QString &path, bool convert);
     void play();
     void arrange();
+    void colour();              // the sliders and their headings in the colours that are in force
     QRect pictureArea() const;
 
     Loader *m_loader;
@@ -119,7 +121,9 @@ private:
     enum { Sliders = 9 };
     QPushButton *m_adjust, *m_cleanButton, *m_before, *m_magnify;
     QWidget *m_panel;
-    QSlider *m_sliders[Sliders];
+    QSlider *m_sliders[Sliders] = {};
+    QLabel *m_headings[2] = {};         // "Light", "Colour"
+    QString m_colouredFor;              // the colours the sliders were last given
     QLabel *m_values[Sliders];
     QTimer *m_keep_soon;
     std::shared_ptr<SmallRaw> m_small;  // the shown RAW file, small (m_smallOf says which)

@@ -36,6 +36,7 @@
 #include <QMenu>
 #include <QClipboard>
 #include <QLineEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSlider>
 #include <QStyle>
@@ -650,6 +651,40 @@ static void test_updater()
     CHECK_EQ(sha256Of(dir.path() + "/abc"), QByteArray("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     CHECK_EQ(sha256Of(dir.path() + "/missing"), QByteArray());
 
+#ifdef Q_OS_MAC
+    // On a Mac: the app in a disk image goes where the old app is, whole or not at all.
+    {
+        CHECK(updateFileName() == "BridgeBurner-arm64.dmg" || updateFileName() == "BridgeBurner-x86_64.dmg");
+        CHECK_EQ(macBundle(), QString());       // (these tests are not an app in a folder of its own)
+        const QString made = dir.path() + "/made", app = dir.path() + "/Applications/Bridge Burner.app", image = dir.path() + "/new.dmg";
+        put(made + "/BridgeBurner.app/Contents/MacOS/bridgeburner", "new program");
+        put(made + "/BridgeBurner.app/Contents/Info.plist", "new");
+        put(app + "/Contents/MacOS/bridgeburner", "old program");
+        put(app + "/Contents/Resources/gone", "only the old one had this");
+        CHECK(QProcess::execute("/usr/bin/hdiutil", {"create", "-quiet", "-srcfolder", made, "-volname", "Bridge Burner", "-format", "UDZO", image}) == 0);
+        const auto holds = [&](const char *what) {
+            QFile f(app + "/Contents/MacOS/bridgeburner");
+            return f.open(QIODevice::ReadOnly) && f.readAll() == what;
+        };
+        QString said;
+        // not signed: refused when only a signed one will do, and the old app is as it was
+        QFile::copy(image, image + ".copy");
+        CHECK(!replaceBundle(image + ".copy", app, true, &said));
+        CHECK(said.contains("signature"));
+        CHECK(holds("old program") && QFileInfo::exists(app + "/Contents/Resources/gone"));
+        CHECK(!QFileInfo::exists(app + ".new") && !QFileInfo::exists(app + ".old"));
+        // taken as it is: the new app, the whole of it, where the old one was
+        CHECK(replaceBundle(image, app, false, &said));
+        CHECK(holds("new program"));
+        CHECK(QFileInfo::exists(app + "/Contents/Info.plist") && !QFileInfo::exists(app + "/Contents/Resources/gone"));
+        CHECK(!QFileInfo::exists(app + ".new") && !QFileInfo::exists(app + ".old") && !QFileInfo::exists(image));
+        // no disk image: said, and nothing touched
+        CHECK(!replaceBundle(dir.path() + "/none.dmg", app, false, &said));
+        CHECK(holds("new program"));
+        std::printf("  (the Mac's part of updater was run)\n");
+    }
+    return;     // (what follows is the AppImage's way)
+#endif
     // the whole of it, against a release kept in a folder (curl or wget reads file: addresses too)
     if (QStandardPaths::findExecutable("curl").isEmpty()) {
         std::printf("  (no curl here: the rest of updater is not run)\n");
@@ -1703,6 +1738,31 @@ static void test_adjust()
     CHECK(!panel->isVisible());
     // (the sliders have a style of their own, not the machine's: the Mac's draws several sliders as one)
     CHECK(exposure->style() != QApplication::style());
+    // ...and are in the colours that are in force: other colours picked, and they follow
+    CHECK(exposure->styleSheet().contains(scheme().accent, Qt::CaseInsensitive));
+    {
+        const QString was = scheme().name;
+        setScheme("Halloween");
+        window.setStyleSheet(theme());
+        QApplication::processEvents();
+        CHECK(exposure->styleSheet().contains("#ff7a00", Qt::CaseInsensitive));
+        if (!qEnvironmentVariable("BB_SHOTS").isEmpty()) {
+            key(&box, Qt::Key_A);
+            for (const char *name : {"Halloween", "Autumn", "Summer Solstice", "Black and White", "LMS"}) {
+                setScheme(name);
+                window.setStyleSheet(theme());
+                wait(200);
+                shot(&window, qPrintable("9-sliders-" + QString(name).replace(' ', '-')));
+            }
+            key(&box, Qt::Key_A);
+            setScheme("Halloween");
+            window.setStyleSheet(theme());
+        }
+        setScheme(was);
+        window.setStyleSheet(theme());
+        QApplication::processEvents();
+        CHECK(exposure->styleSheet().contains(scheme().accent, Qt::CaseInsensitive));
+    }
     key(&box, Qt::Key_A);
     CHECK(panel->isVisible());
     auto *note = box.findChild<QLabel *>("cleanNote");

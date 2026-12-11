@@ -133,15 +133,15 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     column->setContentsMargins(12, 10, 12, 12);
     column->setSpacing(2);
     // The sliders are drawn by Qt's own Fusion style on every machine, not by the machine's:
-    // the Mac's style (in the Qt the Intel build is made with) draws several sliders in one
-    // window as if they were one, on macOS 12 and later (QTBUG-98093).
+    // Qt 5's Mac style draws several sliders in one window as if they were one on newer
+    // macOS (QTBUG-98093, QTBUG-109177; seen on an Apple-silicon Mac with 3.3.0).
     QStyle *plain = QStyleFactory::create("Fusion");
     if (plain)
         plain->setParent(this);
     for (int i = 0; i < Sliders; ++i) {
         if (i == 0 || i == kFirstOfColour) {
             QLabel *heading = new QLabel(i == 0 ? tr("Light") : tr("Colour"));
-            heading->setStyleSheet("color: " + scheme().accent + "; font-weight: bold; padding-top: 6px;");
+            m_headings[i == 0 ? 0 : 1] = heading;
             column->addWidget(heading);
         }
         auto *line = new QHBoxLayout;
@@ -190,6 +190,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_cleanNote->setStyleSheet("color: #A0A0A0; font-size: 11px;");
     column->addWidget(m_cleanNote);
     connect(reset, &QPushButton::clicked, this, [this] { slidersTo(Look()); lookChanged(); });
+    colour();
     m_panel->hide();
     m_keep_soon = new QTimer(this);
     m_keep_soon->setSingleShot(true);
@@ -979,6 +980,36 @@ void Lightbox::wheelEvent(QWheelEvent *event)
     }
     m_zoom = qBound(1, m_zoom + (event->angleDelta().y() > 0 ? 1 : -1), 6);
     update();
+}
+
+// The sliders: a thin line, filled up to a square handle, in the colours that are in force.
+// (Drawn from a style sheet, so by Qt itself on every machine: see where they are made.)
+void Lightbox::colour()
+{
+    const Scheme &s = scheme();
+    m_colouredFor = s.name;
+    for (QLabel *heading : m_headings) {
+        if (heading)
+            heading->setStyleSheet("color: " + s.accent + "; font-weight: bold; padding-top: 6px;");
+    }
+    const QString sheet = QStringLiteral(
+        "QSlider { min-height: 18px; }"
+        "QSlider::groove:horizontal { height: 4px; background: rgba(255, 255, 255, 40); border-radius: 2px; }"
+        "QSlider::sub-page:horizontal { background: %1; border-radius: 2px; }"
+        "QSlider::handle:horizontal { background: %1; border: 1px solid %2; width: 12px; height: 12px; margin: -5px 0; border-radius: 2px; }"
+        "QSlider::handle:horizontal:hover, QSlider::handle:horizontal:pressed { background: %3; }").arg(s.accent, s.ground, s.mark);
+    for (QSlider *slider : m_sliders) {
+        if (slider)
+            slider->setStyleSheet(sheet);
+    }
+}
+
+void Lightbox::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    // (other colours were picked in the settings: the window's style sheet changed, and that is said here)
+    if (event->type() == QEvent::StyleChange && !m_colouredFor.isEmpty() && m_colouredFor != scheme().name)
+        colour();
 }
 
 QRect Lightbox::pictureArea() const

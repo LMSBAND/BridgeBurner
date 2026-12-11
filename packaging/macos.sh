@@ -30,7 +30,7 @@ mkdir -p "$WORK" dist
 export HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
 if [ "$ARCH" = x86_64 ]; then
     export MACOSX_DEPLOYMENT_TARGET=${BB_MACOS_MIN:-10.13}      # (the compiler and CMake go by this)
-    brew install cmake
+    command -v cmake >/dev/null || brew install cmake      # (Homebrew builds it from source when it has none ready-made for Intel: half an hour)
     QT=$WORK/qt/5.15.2/clang_64
     if [ ! -x "$QT/bin/macdeployqt" ]; then
         python3 -m venv "$WORK/aqt"

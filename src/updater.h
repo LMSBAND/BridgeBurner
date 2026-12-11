@@ -1,7 +1,8 @@
 // Check for Updates: is there a newer Bridge Burner where releases are
-// published, and if this one is a file that can be swapped for another (the
-// AppImage, or on Windows what the installer put in), fetch it and put it in
-// place. Nothing is asked of the network until this is chosen.
+// published, and if this one can be swapped for another (the AppImage, on
+// Windows what the installer put in, on a Mac the app where it was dragged
+// to), fetch it and put it in place. Nothing is asked of the network until
+// this is chosen.
 //
 // Releases are GitHub's (LMSBAND/BridgeBurner); BRIDGEBURNER_UPDATE_URL names
 // another place that answers in the same form. Files are fetched by curl (or
@@ -33,7 +34,7 @@ struct Update {
     bool newer = false;                 // than this one
     bool replaceable = false;           // this program is one file that can be swapped, and the release has it
 };
-QString updateFileName();                           // BridgeBurner-Setup-x86_64.exe, BridgeBurner-x86_64.AppImage
+QString updateFileName();                           // BridgeBurner-Setup-x86_64.exe, BridgeBurner-x86_64.AppImage, BridgeBurner-arm64.dmg or -x86_64.dmg
 bool isNewer(const QString &version, const QString &than);
 QByteArray listedChecksum(const QByteArray &sums, const QString &name);     // from SHA256SUMS, lower case hex ("": not listed)
 QByteArray sha256Of(const QString &file);           // lower case hex ("": it cannot be read)
@@ -47,7 +48,15 @@ bool lookForUpdate(Update *update, QString *why, const Tick &tick = {});
 // or was given up (*why is empty then); nothing is left behind.
 bool fetchUpdate(const Update &update, QString *file, QString *why, const Tick &tick = {});
 QString updateTarget();                             // where fetchUpdate puts it
-// The fetched AppImage in this one's place (not for Windows: there the file is an installer, to be run).
+// The fetched AppImage in this one's place; on a Mac, the app in the fetched disk
+// image in this app's place. (Not for Windows: there the file is an installer, to be run.)
 bool putInPlace(const QString &file, QString *why);
+// On a Mac: the folder this program is the app of ("": it is not in one that can
+// be replaced: run from a disk image, or from where macOS runs an app that was
+// never moved out of Downloads).
+QString macBundle();
+// On a Mac: the app in a disk image put where `bundle` is, which is kept until
+// the new one is whole. signedOnly: only an app whose signature holds.
+bool replaceBundle(const QString &diskImage, const QString &bundle, bool signedOnly, QString *why);
 
 }  // namespace bb
