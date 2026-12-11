@@ -27,6 +27,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <QSettings>
 #include <QSlider>
 #include <QStyle>
 #include <QStyleFactory>
@@ -343,8 +344,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     column->addWidget(m_cropShape);
     connect(m_clip, &QPushButton::clicked, this, [this](bool on) { clipping(on); });
     // The settings last made on other photos, to step back through: each is put on this one's sliders.
-    m_recentBack = button(QStringLiteral("\u25C0"));
-    m_recentForth = button(QStringLiteral("\u25B6"));
+    m_recentBack = button(QStringLiteral("<"));
+    m_recentForth = button(QStringLiteral(">"));
     m_recentBack->setObjectName("recentBack");
     m_recentForth->setObjectName("recentForth");
     m_recentName = new QLabel;
@@ -355,19 +356,21 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     recently->setSpacing(6);
     for (QPushButton *b : {m_recentBack, m_recentForth}) {
         b->setFocusPolicy(Qt::NoFocus);
-        b->setFixedWidth(34);
+        b->setFixedWidth(40);
+        b->setStyleSheet("QPushButton { padding: 0; min-width: 40px; max-width: 40px; font-size: 18px; font-weight: bold; }");      // (the theme's padding left no room for the arrow)
     }
     m_recentBack->setToolTip(tr("The settings you last made on another photo, put on this one. Again for the ones before."));
     m_recentForth->setToolTip(tr("Forward again, as far as this photo's own settings"));
+    // (the arrows either side of which order they go in; whose settings are on the sliders, under them)
     recently->addWidget(m_recentBack);
-    recently->addWidget(m_recentName, 1);
     recently->addWidget(m_recentForth);
     column->addLayout(recently);
+    column->addWidget(m_recentName);
     m_recentOrder = button(tr("Latest"));
     m_recentOrder->setObjectName("recentOrder");
     m_recentOrder->setFocusPolicy(Qt::NoFocus);
     m_recentOrder->setToolTip(tr("Which settings ◀ steps back through: the latest made, the most used this session, or the latest used this session"));
-    recently->insertWidget(2, m_recentOrder);
+    recently->insertWidget(1, m_recentOrder, 1);
     connect(m_recentOrder, &QPushButton::clicked, this, [this] {
         m_recentHow = (m_recentHow + 1) % 3;
         recentFill();
@@ -516,8 +519,10 @@ void Lightbox::showCurrent()
         });
     }
     m_counter->setText(QStringLiteral("%1 / %2").arg(m_index + 1).arg(m_files.size()));
-    m_gimp->setVisible(photo);
-    m_darktable->setVisible(photo);
+    // (unless they were put away in the settings)
+    const bool editors = QSettings().value("show_editors", true).toBool();
+    m_gimp->setVisible(photo && editors);
+    m_darktable->setVisible(photo && editors);
     m_quick->setVisible(photo && !f.isExport);
     const bool raw = f.type == FileType::Raw && !f.isExport;
     m_adjust->setVisible(raw);
@@ -1301,8 +1306,14 @@ void Lightbox::keyPressEvent(QKeyEvent *event)
         if (!m_files.isEmpty())
             mark(!m_files[m_index].culled);
         break;
-    case Qt::Key_G: openInGimp(); break;
-    case Qt::Key_D: openInDarktable(); break;
+    case Qt::Key_G:
+        if (m_gimp->isVisible())
+            openInGimp();
+        break;
+    case Qt::Key_D:
+        if (m_darktable->isVisible())
+            openInDarktable();
+        break;
     case Qt::Key_J: quickJpg(); break;
     case Qt::Key_C: clean(); break;
     case Qt::Key_A: adjust(!m_adjust->isChecked()); break;

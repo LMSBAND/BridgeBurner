@@ -22,6 +22,7 @@
 #include <QMessageBox>
 #include <QListView>
 #include <QSettings>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QApplication>
 #include <QBuffer>
@@ -1786,6 +1787,60 @@ static void test_window()
     w.showSettings();
     wait(500);
     shot(w.settingsDialog(), "8-settings");
+    // a control surface's ways round the window: up from the photos to the tabs, along them, pressed; up to the top bar
+    {
+        w.showView("detail");
+        QApplication::processEvents();
+        CHECK(!w.surfaceLit());
+        w.surfaceMove(1, 0);
+        CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "all");
+        w.surfaceMove(0, 1);
+        CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "unassigned");
+        w.surfacePress();
+        CHECK(!w.surfaceLit());         // (pressed: back down to the photos)
+        CHECK(w.detail()->findChild<QPushButton *>("backButton"));
+        w.surfaceMove(2, 0);
+        CHECK(w.surfaceLit() && w.surfaceLit()->objectName() == "backButton");
+        w.surfaceMove(1, 0);
+        CHECK(w.surfaceLit() && w.surfaceLit()->text() == "Projects");
+        w.surfaceMove(5, 0);            // (no further up than the top)
+        CHECK(w.surfaceLit() && w.surfaceLit()->text() == "Projects");
+        w.surfaceMove(-9, 0);
+        CHECK(!w.surfaceLit());
+        // the same with the arrow keys, even from the search: Up leaves it for the tabs
+        if (QLineEdit *search = w.detail()->findChild<QLineEdit *>()) {
+            QApplication::setActiveWindow(&w);
+            search->setFocus();
+            QApplication::processEvents();
+            key(search, Qt::Key_Up);
+            QApplication::processEvents();
+            CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "all");
+            CHECK(!search->hasFocus());
+            key(&w, Qt::Key_Right);
+            CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "unassigned");
+            key(&w, Qt::Key_Down);
+            CHECK(!w.surfaceLit());
+        }
+        w.detail()->setFilter("all");
+    }
+    // the GIMP and darktable buttons can be put away; and Adobe is answered as it deserves
+    {
+        auto *editors = w.settingsDialog()->findChild<QCheckBox *>("showEditors");
+        auto *adobe = w.settingsDialog()->findChild<QPushButton *>("connectAdobe");
+        CHECK(editors && editors->isChecked() && adobe);
+        editors->setChecked(false);
+        CHECK(!QSettings().value("show_editors", true).toBool());
+        QString said;
+        QTimer::singleShot(300, [&said] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                said = box->text();
+                box->accept();
+            }
+        });
+        adobe->click();
+        CHECK_EQ(said, QString("ya right"));
+        editors->setChecked(true);
+    }
 
     // what a box of choices lets down: a list of its own, solid, in a frame
     if (auto *brightness = w.findChild<QComboBox *>("cleanBrightness")) {

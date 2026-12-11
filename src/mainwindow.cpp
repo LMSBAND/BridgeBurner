@@ -471,6 +471,7 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     QHBoxLayout *row;
     box->addWidget(toolbar(&row));
     QPushButton *back = button(QString::fromUtf8("\xE2\x86\x90 Back"));
+    back->setObjectName("backButton");
     connect(back, &QPushButton::clicked, this, &DetailPage::back);
     row->addWidget(back);
     m_name = label(QString(), "h2");
@@ -483,6 +484,8 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
         row->addWidget(l);
     QPushButton *notes = button(tr("Notes"));
     QPushButton *deleteCulled = button(tr("Delete Culled"), "danger");
+    notes->setObjectName("notesButton");
+    deleteCulled->setObjectName("deleteCulled");
     row->addWidget(notes);
     row->addWidget(deleteCulled);
     connect(deleteCulled, &QPushButton::clicked, this, &DetailPage::deleteCulled);
@@ -939,6 +942,26 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
     });
 
     box->addSpacing(16);
+    box->addWidget(label(tr("Other Programs"), "h3"));
+    m_editors = new QCheckBox(tr("Show the Open in GIMP and Open in darktable buttons"));
+    m_editors->setObjectName("showEditors");
+    box->addWidget(m_editors);
+    connect(m_editors, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("show_editors", on); });
+    auto *adobe = new QHBoxLayout;
+    QPushButton *connectAdobe = button(tr("Connect to Adobe products"));
+    connectAdobe->setObjectName("connectAdobe");
+    adobe->addWidget(connectAdobe);
+    adobe->addStretch();
+    box->addLayout(adobe);
+    connect(connectAdobe, &QPushButton::clicked, this, [this] {
+        QMessageBox box(this);
+        box.setObjectName("yaRight");
+        box.setWindowTitle(tr("Connect to Adobe products"));
+        box.setText(tr("ya right"));
+        box.exec();
+    });
+
+    box->addSpacing(16);
     box->addWidget(label(tr("Colours"), "h3"));
     auto *colours = new QHBoxLayout;
     m_colours = dropdown();
@@ -987,6 +1010,7 @@ void SettingsPage::reload()
     m_library->setText(QDir::toNativeSeparators(libraryPath()));
     m_brightness->setCurrentIndex(m_brightness->findData(int(cleanBrightness())));
     m_sideBySide->setChecked(cleanSideBySide());
+    m_editors->setChecked(QSettings().value("show_editors", true).toBool());
     m_colours->setCurrentIndex(qMax(0, m_colours->findText(scheme().name)));
     {
         const QSignalBlocker quiet(m_background);
@@ -1054,6 +1078,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     QPushButton *settings = button(tr("Settings"), "nav");
     settings->setObjectName("settingsButton");
     QPushButton *help = button(tr("Help"), "nav"), *notice = button(tr("Notice"), "nav");
+    m_navRow = {m_navProjects, m_navImport, settings, help, notice};
     for (QPushButton *b : {m_navProjects, m_navImport}) {
         b->setCheckable(true);
         head->addWidget(b);
@@ -1082,30 +1107,37 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     // It is had only while this window is the one in use: another program may want it.
     m_surface = new Surface(this);
     m_lightbox->setSurface(m_surface);
+    // Outside the lightbox: Up and Down go from the photos (or projects) to the rows of buttons
+    // above them and back; the wheel, Rewind and Forward go along a row; Play or Enter presses
+    // what is there (Record: a photo, straight into adjusting it).
     connect(m_surface, &Surface::wheelTurned, this, [this](int clicks) {
-        if (m_lightbox->isOpen())
-            return;
-        if (m_stack->currentWidget() == m_detail)
-            m_detail->roll(clicks);
-        else if (m_stack->currentWidget() == m_projects)
-            m_projects->roll(clicks);
+        if (!m_lightbox->isOpen())
+            surfaceMove(0, clicks);
     });
     connect(m_surface, &Surface::buttonPressed, this, [this](int note) {
         if (m_lightbox->isOpen())
             return;
-        if (note == Surface::Play || note == Surface::Enter || note == Surface::Record) {
-            if (m_stack->currentWidget() == m_detail) {
+        switch (note) {
+        case Surface::Up: surfaceMove(1, 0); break;
+        case Surface::Down: surfaceMove(-1, 0); break;
+        case Surface::Rewind: surfaceMove(0, -1); break;
+        case Surface::Forward: surfaceMove(0, 1); break;
+        case Surface::Play:
+        case Surface::Enter: surfacePress(); break;
+        case Surface::Record:
+            if (m_stack->currentWidget() == m_detail && m_surfaceRow == 0) {
                 m_detail->openPicked();
-                // Record: straight into adjusting it
-                if (note == Surface::Record && m_lightbox->isOpen()) {
+                if (m_lightbox->isOpen()) {
                     QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier);
                     QApplication::sendEvent(m_lightbox, &press);
                 }
-            } else if (m_stack->currentWidget() == m_projects) {
-                m_projects->openPicked();
             }
-        } else if (note == Surface::Stop && m_stack->currentWidget() == m_detail) {
-            showView("projects");
+            break;
+        case Surface::Stop:
+            if (m_stack->currentWidget() == m_detail)
+                showView("projects");
+            break;
+        default: break;
         }
     });
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
@@ -1115,21 +1147,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             m_surface->close();
     });
     QTimer::singleShot(0, this, [this] { m_surface->open(); });
-    // Enter: the photo (or project) the wheel has come to, opened. (In the lightbox, Enter is still its own.)
-    for (const int k : {int(Qt::Key_Return), int(Qt::Key_Enter)}) {
-        auto *enter = new QShortcut(QKeySequence(k), this);
-        enter->setContext(Qt::WindowShortcut);
-        connect(enter, &QShortcut::activated, this, [this, k] {
-            if (m_lightbox->isOpen()) {
-                QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier);
-                QApplication::sendEvent(m_lightbox, &press);
-            } else if (m_stack->currentWidget() == m_detail) {
-                m_detail->openPicked();
-            } else if (m_stack->currentWidget() == m_projects) {
-                m_projects->openPicked();
-            }
-        });
-    }
+    // The arrow keys and Enter, outside the lightbox, go round the window as a control surface's
+    // buttons do: Up and Down between the photos and the rows of buttons above them, Left and
+    // Right along a row, Enter presses what is there (see eventFilter).
+    qApp->installEventFilter(this);
     m_projects = new ProjectsPage(m_toaster);
     m_detail = new DetailPage(m_loader, m_toaster, m_lightbox);
     m_import = new ImportPage(m_loader, m_toaster);
@@ -1184,8 +1205,108 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     showView("projects");
 }
 
+QVector<QVector<QPushButton *>> MainWindow::surfaceRows() const
+{
+    QVector<QVector<QPushButton *>> rows;
+    if (m_stack->currentWidget() == m_detail) {
+        QVector<QPushButton *> tabs;        // the filter's tabs, and Keep All and Cull All beside them
+        for (QPushButton *b : m_detail->findChildren<QPushButton *>()) {
+            if (b->isVisible() && (b->property("filter").isValid() || b->objectName() == "keepAll" || b->objectName() == "cullAll"))
+                tabs.append(b);
+        }
+        std::sort(tabs.begin(), tabs.end(), [](QPushButton *a, QPushButton *b) { return a->mapToGlobal(QPoint()).x() < b->mapToGlobal(QPoint()).x(); });
+        rows.append(tabs);
+        QVector<QPushButton *> top;
+        for (const char *name : {"backButton", "notesButton", "deleteCulled"}) {
+            if (QPushButton *b = m_detail->findChild<QPushButton *>(name))
+                top.append(b);
+        }
+        rows.append(top);
+    }
+    rows.append(m_navRow);
+    return rows;
+}
+
+void MainWindow::surfaceMove(int rows, int along)
+{
+    const QVector<QVector<QPushButton *>> buttons = surfaceRows();
+    if (rows) {
+        m_surfaceRow = qBound(0, m_surfaceRow + rows, buttons.size());
+        m_surfaceAt = m_surfaceRow == 0 ? -1 : 0;
+    }
+    if (along && m_surfaceRow == 0) {
+        if (m_stack->currentWidget() == m_detail)
+            m_detail->roll(along);
+        else if (m_stack->currentWidget() == m_projects)
+            m_projects->roll(along);
+    } else if (along) {
+        const int n = buttons[m_surfaceRow - 1].size();
+        m_surfaceAt = n ? (m_surfaceAt + (along > 0 ? 1 : -1) + n) % n : -1;
+    }
+    // the button come to: ringed
+    if (m_surfaceLit) {
+        m_surfaceLit->setStyleSheet(QString());
+        m_surfaceLit = nullptr;
+    }
+    if (m_surfaceRow > 0 && m_surfaceAt >= 0 && m_surfaceAt < buttons[m_surfaceRow - 1].size()) {
+        m_surfaceLit = buttons[m_surfaceRow - 1][m_surfaceAt];
+        m_surfaceLit->setStyleSheet(QStringLiteral("QPushButton { border: 3px solid %1; }").arg(scheme().mark));
+    }
+}
+
+void MainWindow::surfacePress()
+{
+    if (m_surfaceRow == 0) {
+        if (m_stack->currentWidget() == m_detail)
+            m_detail->openPicked();
+        else if (m_stack->currentWidget() == m_projects)
+            m_projects->openPicked();
+        return;
+    }
+    QPushButton *it = m_surfaceLit;
+    surfaceMove(-m_surfaceRow, 0);      // (back down to the photos: what it opens is likely to be gone to)
+    if (it)
+        it->click();
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() != QEvent::KeyPress || m_lightbox->isOpen() || !isActiveWindow())
+        return QMainWindow::eventFilter(watched, event);
+    auto *widget = qobject_cast<QWidget *>(watched);
+    if (!widget || widget->window() != this)
+        return QMainWindow::eventFilter(watched, event);       // (a dialog over it: its keys are its own)
+    const auto *key = static_cast<QKeyEvent *>(event);
+    const int k = key->key();
+    if (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+        return QMainWindow::eventFilter(watched, event);
+    const bool across = k == Qt::Key_Left || k == Qt::Key_Right, upDown = k == Qt::Key_Up || k == Qt::Key_Down, enter = k == Qt::Key_Return || k == Qt::Key_Enter;
+    if (!across && !upDown && !enter)
+        return QMainWindow::eventFilter(watched, event);
+    // In the notes, in a list being picked from, and (for Left, Right and Enter) in the search, the keys are their own.
+    if (qobject_cast<QPlainTextEdit *>(widget) || widget->inherits("QComboBox") || widget->inherits("QAbstractItemView") && widget->window() != this)
+        return QMainWindow::eventFilter(watched, event);
+    if (qobject_cast<QLineEdit *>(widget) && (enter || (across && m_surfaceRow == 0)))
+        return QMainWindow::eventFilter(watched, event);
+    if (qobject_cast<QLineEdit *>(widget))
+        centralWidget()->setFocus();        // (out of the search: the arrows are the window's now)
+    if (enter)
+        surfacePress();
+    else if (across)
+        surfaceMove(0, k == Qt::Key_Right ? 1 : -1);
+    else
+        surfaceMove(k == Qt::Key_Up ? 1 : -1, 0);
+    return true;
+}
+
 void MainWindow::showView(const QString &view)
 {
+    if (m_surfaceLit) {
+        m_surfaceLit->setStyleSheet(QString());
+        m_surfaceLit = nullptr;
+    }
+    m_surfaceRow = 0;
+    m_surfaceAt = -1;
     m_lightbox->shut();
     m_navProjects->setChecked(view == "projects" || view == "detail");
     m_navImport->setChecked(view == "import");

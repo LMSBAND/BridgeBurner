@@ -160,6 +160,7 @@ private:
     QCheckBox *m_background;
     QComboBox *m_backgroundIso;
     QCheckBox *m_sideBySide;
+    QCheckBox *m_editors;           // the Open in GIMP and Open in darktable buttons shown
 };
 
 // ---- the window --------------------------------------------------------------------------
@@ -175,6 +176,12 @@ public:
     void showHelp();
     void showNotice();
     void checkForUpdates();
+    // A control surface's ways round the window, outside the lightbox:
+    QVector<QVector<QPushButton *>> surfaceRows() const;    // the rows of buttons above the photos (or projects), bottom up
+    void surfaceMove(int rows, int along);  // up or down a row, or along one (the wheel, rewind and forward)
+    void surfacePress();                    // Play or Enter: the photo, project or button there
+    QPushButton *surfaceLit() const { return m_surfaceLit; }
+    bool eventFilter(QObject *watched, QEvent *event) override;
     DetailPage *detail() const { return m_detail; }
     Lightbox *lightbox() const { return m_lightbox; }
     ImportPage *importPage() const { return m_import; }
@@ -193,6 +200,12 @@ private:
     SettingsPage *m_settings;
     Lightbox *m_lightbox;
     class Surface *m_surface = nullptr;      // a control surface, if one is plugged in
+    // Where a control surface is in the window: which row (0 the photos or projects; up from
+    // there, the rows of buttons above them), and which button of it.
+    QVector<QPushButton *> m_navRow;
+    int m_surfaceRow = 0, m_surfaceAt = -1;
+    QPushButton *m_surfaceLit = nullptr;
+
     QPushButton *m_navProjects, *m_navImport;
     QDialog *m_settingsDialog = nullptr;
     QString m_cameFrom = "projects";    // what was shown when Import was gone to: Projects goes back to it
