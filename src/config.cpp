@@ -14,6 +14,8 @@ namespace bb {
 
 const QStringList kSubdirs = {"RAW", "JPEG", "Video", "Other"};
 const char *const kExportsDir = "Exports";
+const char *const kMetadataFile = ".metadata.json";
+const char *const kGimpDir = ".gimp_temp";
 
 bool isImageExt(const QString &ext)
 {

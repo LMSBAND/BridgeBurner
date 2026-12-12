@@ -41,6 +41,8 @@
 #include <QJsonObject>
 #include <QPointF>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace bb {
@@ -72,12 +74,16 @@ struct Look {
     static const char *bandName(int band);      // "red", "orange"... as the project keeps them
     static double bandHue(int band);            // where it is round the wheel, in degrees
     bool isMixed() const;
+    bool bandAsks(int band) const { return mix[band][0] != 0 || mix[band][1] != 0 || mix[band][2] != 0 || mix[band][3] != 0; }
     // Spots that are healed: a dot (dust, a speck) filled in from a piece of the picture near it
     // that looks like what is round the dot. Each is where it is in the upright, uncropped picture
     // (0 to 1 across and down) and how large (its radius, as a share of that picture's width).
     struct Spot {
         double x = 0, y = 0, r = 0;
     };
+    // (how small and how large a healed spot may be, as a share of the width, and how many a photo may have)
+    static constexpr double SpotMin = 0.0005, SpotMax = 0.25;
+    enum { MostSpots = 500 };
     std::vector<Spot> heal;
     // Spotlights: a face found in the photo, with its own light and detail, and its eyes' (each
     // -1 to 1). Where it is: the middle of the face's square in the upright, uncropped picture,
@@ -89,12 +95,33 @@ struct Look {
         bool asks() const { return light != 0 || detail != 0 || eyeLight != 0 || eyeDetail != 0; }
     };
     std::vector<Spotlight> spotlights;
+    bool isLit() const { return std::any_of(spotlights.begin(), spotlights.end(), [](const Spotlight &s) { return s.asks(); }); }
     bool isCropped() const { return crop[0] > 0 || crop[1] > 0 || crop[2] < 1 || crop[3] < 1; }
 
     bool isPlain() const;                               // nothing is asked for
+    // where things are in the photo: its crop, turns and level (and its healed spots and spotlights), laid on `light`
+    Look placedLike(Look light, bool spotsToo = true) const;
     QJsonObject toJson() const;
     static Look fromJson(const QJsonObject &json);
 };
+
+// A place of the upright picture (shares of it, 0 to 1) in the grid as the sensor has it (w x h dots), the
+// sensor's picture being turned `turn` degrees from upright; and back. The one turn used everywhere.
+inline QPointF sensorOf(double ux, double uy, int turn, double w, double h)
+{
+    return turn == 90 ? QPointF(uy * w, (1 - ux) * h) : turn == 270 ? QPointF((1 - uy) * w, ux * h) : turn == 180 ? QPointF((1 - ux) * w, (1 - uy) * h) : QPointF(ux * w, uy * h);
+}
+inline QPointF uprightOfSensor(double sx, double sy, int turn, double w, double h)
+{
+    return turn == 90 ? QPointF(1 - sy / h, sx / w) : turn == 270 ? QPointF(sy / h, 1 - sx / w) : turn == 180 ? QPointF(1 - sx / w, 1 - sy / h) : QPointF(sx / w, sy / h);
+}
+
+// The screen's tone curve (Rec. 709's, as cameras put on their JPEGs), and undone: light from a picture's level, 0 to 1.
+inline float screenCurve(float v) { return v < 0.018f ? 4.5f * v : 1.099f * std::pow(v, 0.45f) - 0.099f; }
+inline float curveUndone(float c) { return c < 0.081f ? c / 4.5f : std::pow((c + 0.099f) / 1.099f, 1.0f / 0.45f); }
+
+// How bright a colour looks (Rec. 709): the one weighting used everywhere.
+inline float luminance(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
 
 // How bright a developed picture starts out, before the Look.
 enum class Brightness {

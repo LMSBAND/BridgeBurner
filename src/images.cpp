@@ -2,6 +2,7 @@
 
 #include "apps.h"
 #include "config.h"
+#include "raw.h"
 
 #include <cmath>
 #include <QBuffer>
@@ -18,6 +19,7 @@
 #include <QTransform>
 
 #include <cstring>
+#include <functional>
 
 namespace bb {
 
@@ -260,16 +262,17 @@ QImage loadImage(const QString &path, int bound)
     return reader.read();
 }
 
-QString exifDate(const QString &jpegPath)
+// A JPEG's EXIF, read from the first of it: `read` is given it, if it has one (and whether it did is said).
+static bool withExif(const QString &jpegPath, const std::function<void(const Tiff &)> &read)
 {
     QFile f(jpegPath);
     if (!f.open(QIODevice::ReadOnly))
-        return QString();
+        return false;
     const QByteArray head = f.read(256 * 1024);
     const uchar *d = reinterpret_cast<const uchar *>(head.constData());
     const qint64 n = head.size();
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8)
-        return QString();
+        return false;
     for (qint64 p = 2; p + 4 <= n && d[p] == 0xFF;) {
         const uchar marker = d[p + 1];
         const int length = d[p + 2] << 8 | d[p + 3];
@@ -277,21 +280,44 @@ QString exifDate(const QString &jpegPath)
             break;
         if (marker == 0xE1 && p + 10 <= n && !std::memcmp(d + p + 4, "Exif\0\0", 6)) {
             const Tiff tiff(d + p + 10, qMin<qint64>(n - p - 10, length - 8));
-            const qint64 pointer = tiff.ok ? tiff.entry(tiff.u32(4), 0x8769) : -1;      // to the Exif directory
-            const qint64 taken = pointer < 0 ? -1 : tiff.entry(tiff.u32(pointer + 8), 0x9003);     // DateTimeOriginal
-            if (taken < 0)
-                return QString();
-            const qint64 at = tiff.u32(taken + 8);
-            if (at + 10 > tiff.n)
-                return QString();
-            QString date = QString::fromLatin1(reinterpret_cast<const char *>(tiff.t + at), 10);      // "2024:01:15"
-            date.replace(':', '-');
-            static const QRegularExpression rx(R"(^\d{4}-\d{2}-\d{2}$)");
-            return rx.match(date).hasMatch() ? date : QString();
+            if (!tiff.ok)
+                return false;
+            read(tiff);
+            return true;
         }
         p += 2 + length;
     }
-    return QString();
+    return false;
+}
+
+QString cameraName(const QString &make, const QString &model)
+{
+    return make.isEmpty() || model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) ? model : make + " " + model;
+}
+
+PhotoFacts photoFacts(const QString &path)
+{
+    return isRawExt(extOf(path)) ? rawFacts(path) : jpegFacts(path);
+}
+
+QString exifDate(const QString &jpegPath)
+{
+    QString date;
+    withExif(jpegPath, [&date](const Tiff &tiff) {
+        const qint64 pointer = tiff.entry(tiff.u32(4), 0x8769);      // to the Exif directory
+        const qint64 taken = pointer < 0 ? -1 : tiff.entry(tiff.u32(pointer + 8), 0x9003);     // DateTimeOriginal
+        if (taken < 0)
+            return;
+        const qint64 at = tiff.u32(taken + 8);
+        if (at + 10 > tiff.n)
+            return;
+        QString found = QString::fromLatin1(reinterpret_cast<const char *>(tiff.t + at), 10);      // "2024:01:15"
+        found.replace(':', '-');
+        static const QRegularExpression rx(R"(^\d{4}-\d{2}-\d{2}$)");
+        if (rx.match(found).hasMatch())
+            date = found;
+    });
+    return date;
 }
 
 PhotoFacts jpegFacts(const QString &jpegPath)
@@ -304,23 +330,7 @@ PhotoFacts jpegFacts(const QString &jpegPath)
         facts.width = onSide ? size.height() : size.width();
         facts.height = onSide ? size.width() : size.height();
     }
-    QFile f(jpegPath);
-    if (!f.open(QIODevice::ReadOnly))
-        return facts;
-    const QByteArray head = f.read(256 * 1024);
-    const uchar *d = reinterpret_cast<const uchar *>(head.constData());
-    const qint64 n = head.size();
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8)
-        return facts;
-    for (qint64 p = 2; p + 4 <= n && d[p] == 0xFF;) {
-        const uchar marker = d[p + 1];
-        const int length = d[p + 2] << 8 | d[p + 3];
-        if (marker == 0xDA || length < 2)
-            break;
-        if (marker == 0xE1 && p + 10 <= n && !std::memcmp(d + p + 4, "Exif\0\0", 6)) {
-            const Tiff tiff(d + p + 10, qMin<qint64>(n - p - 10, length - 8));
-            if (!tiff.ok)
-                return facts;
+    withExif(jpegPath, [&facts](const Tiff &tiff) {
             // An entry is its tag, what kind of thing it is, how many, and the thing (or where it is).
             const auto text = [&tiff](qint64 at) {
                 if (at < 0)
@@ -348,10 +358,10 @@ PhotoFacts jpegFacts(const QString &jpegPath)
             };
             const qint64 first = tiff.u32(4);
             const QString make = text(tiff.entry(first, 0x010F)), model = text(tiff.entry(first, 0x0110));
-            facts.camera = model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) || make.isEmpty() ? model : make + " " + model;
+            facts.camera = cameraName(make, model);
             const qint64 pointer = tiff.entry(first, 0x8769);
             if (pointer < 0)
-                return facts;
+                return;
             const qint64 exif = tiff.u32(pointer + 8);
             facts.shutter = number(tiff.entry(exif, 0x829A));
             facts.aperture = number(tiff.entry(exif, 0x829D));
@@ -363,10 +373,7 @@ PhotoFacts jpegFacts(const QString &jpegPath)
             const QRegularExpressionMatch m = rx.match(taken);
             if (m.hasMatch())
                 facts.taken = QStringLiteral("%1-%2-%3 %4").arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
-            return facts;
-        }
-        p += 2 + length;
-    }
+    });
     return facts;
 }
 
@@ -426,6 +433,26 @@ QString thumbnailFile(const QString &file, const QString &projectPath)
     return thumbnailDir(projectPath) + "/" + stemOf(file) + "_" + stamped(file, editStamp(file)) + ".jpg";
 }
 
+// What a file looks like, at most `bound` across: a video's still; a RAW file's darktable render if it has
+// edits, else the picture in it, else (none in it) darktable's development of it; anything else as it is.
+static QImage madePreview(const QString &file, const QString &projectPath, int bound)
+{
+    if (isVideoExt(extOf(file)))
+        return videoStill(file, bound);
+    if (!isRawExt(extOf(file)))
+        return loadImage(file, bound);
+    const QString render = darktableRender(file, projectPath);
+    QImage image = render.isEmpty() ? QImage() : loadImage(render, bound);
+    if (image.isNull())
+        image = rawPreview(file, bound);
+    if (image.isNull()) {       // no JPEG in it: darktable develops it
+        const QString developed = darktableRender(file, projectPath, true);
+        if (!developed.isEmpty())
+            image = loadImage(developed, bound);
+    }
+    return image;
+}
+
 QString thumbnail(const QString &file, const QString &projectPath)
 {
     const QString path = thumbnailFile(file, projectPath);
@@ -437,16 +464,29 @@ QString thumbnail(const QString &file, const QString &projectPath)
         image = preview(file, projectPath, VideoStillSize);
         if (!image.isNull())
             image = image.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    } else if (isRawExt(extOf(file))) {
-        const QString render = darktableRender(file, projectPath);
-        if (!render.isEmpty())
-            image = loadImage(render, ThumbnailSize);
-        if (image.isNull())
-            image = rawPreview(file, ThumbnailSize);
     } else {
-        image = loadImage(file, ThumbnailSize);
+        image = madePreview(file, projectPath, ThumbnailSize);
     }
     return saveJpeg(image, path, ThumbnailQuality) ? path : QString();
+}
+
+Ran darktableCli(const QString &raw, const QString &out, const QStringList &also, int timeoutMs)
+{
+    const QStringList cli = findDarktableCli();
+    if (cli.isEmpty()) {
+        Ran none;
+        none.err = QStringLiteral("darktable is not installed");
+        return none;
+    }
+    // Without its own presets darktable-cli leaves darktable's database alone: it then runs beside an open
+    // darktable, and cannot be stopped by (or leave behind) that database's lock.
+    QStringList cmd = cli;
+    cmd << raw;
+    if (QFileInfo::exists(sidecarPath(raw)))
+        cmd << sidecarPath(raw);
+    cmd << out << also << "--apply-custom-presets" << "false";
+    QMutexLocker lock(&g_darktable);
+    return runProgram(cmd, timeoutMs);
 }
 
 QString darktableRender(const QString &raw, const QString &projectPath, bool always)
@@ -457,25 +497,14 @@ QString darktableRender(const QString &raw, const QString &projectPath, bool alw
     const QString render = dir + "/" + base + "_" + stamped(raw, editStamp(raw)) + "_dt.jpg";
     if (QFileInfo::exists(render))
         return render;
-    const QStringList cli = findDarktableCli();
-    if (cli.isEmpty())
+    if (findDarktableCli().isEmpty())
         return QString();
-
-    QMutexLocker lock(&g_darktable);
-    if (QFileInfo::exists(render))
-        return render;
     // darktable-cli picks a name of its own if the one it is given exists: it renders into a folder of its own.
     QTemporaryDir tmp(dir + "/dt_XXXXXX");
     if (!tmp.isValid())
         return QString();
     const QString out = tmp.path() + "/render.jpg";
-    QStringList cmd = cli;
-    cmd << raw;
-    if (QFileInfo::exists(sidecarPath(raw)))
-        cmd << sidecarPath(raw);
-    cmd << out << "--width" << QString::number(PreviewMax) << "--height" << QString::number(PreviewMax)
-        << "--hq" << "false" << "--apply-custom-presets" << "false";
-    const Ran ran = runProgram(cmd, 120000);
+    const Ran ran = darktableCli(raw, out, {"--width", QString::number(PreviewMax), "--height", QString::number(PreviewMax), "--hq", "false"}, 120000);
     if (!ran.ok || !QFileInfo::exists(out)) {
         qWarning("darktable-cli could not render %s: %s", qPrintable(QFileInfo(raw).fileName()), qPrintable(ran.err.left(300)));
         return QString();
@@ -515,25 +544,6 @@ QImage videoStill(const QString &videoPath, int bound)
 QString previewFile(const QString &file, const QString &projectPath, int bound)
 {
     return previewDir(projectPath) + "/" + stemOf(file) + "_" + stamped(file, editStamp(file)) + "_p" + QString::number(bound) + ".jpg";
-}
-
-// What is shown of a file, made from the file itself.
-static QImage madePreview(const QString &file, const QString &projectPath, int bound)
-{
-    if (isVideoExt(extOf(file)))
-        return videoStill(file, bound);
-    if (!isRawExt(extOf(file)))
-        return loadImage(file, bound);
-    const QString render = darktableRender(file, projectPath);
-    QImage image = render.isEmpty() ? QImage() : loadImage(render, bound);
-    if (image.isNull())
-        image = rawPreview(file, bound);
-    if (image.isNull()) {       // no JPEG in it: darktable develops it
-        const QString developed = darktableRender(file, projectPath, true);
-        if (!developed.isEmpty())
-            image = loadImage(developed, bound);
-    }
-    return image;
 }
 
 QImage preview(const QString &file, const QString &projectPath, int bound)
@@ -589,22 +599,15 @@ bool exportFullJpeg(const QString &src, const QString &out, QString *error)
             QFile::remove(out);
             return QFile::copy(src, out) ? true : fail(QStringLiteral("Could not copy %1").arg(QFileInfo(src).fileName()));
         }
-        return saveJpeg(loadImage(src), out, 95) ? true : fail(QStringLiteral("Could not convert %1").arg(QFileInfo(src).fileName()));
+        return saveJpeg(loadImage(src), out, ExportQuality) ? true : fail(QStringLiteral("Could not convert %1").arg(QFileInfo(src).fileName()));
     }
-    const QStringList cli = findDarktableCli();
-    if (cli.isEmpty())
+    if (findDarktableCli().isEmpty())
         return fail(QStringLiteral("darktable not installed - needed for RAW export"));
-    QMutexLocker lock(&g_darktable);
     QTemporaryDir tmp(outDir + "/dt_export_XXXXXX");
     if (!tmp.isValid())
         return fail(QStringLiteral("Cannot write to %1").arg(outDir));
     const QString made = tmp.path() + "/export.jpg";
-    QStringList cmd = cli;
-    cmd << src;
-    if (QFileInfo::exists(sidecarPath(src)))
-        cmd << sidecarPath(src);
-    cmd << made << "--hq" << "true" << "--apply-custom-presets" << "false" << "--core" << "--conf" << "plugins/imageio/format/jpeg/quality=95";
-    const Ran ran = runProgram(cmd, 300000);
+    const Ran ran = darktableCli(src, made, {"--hq", "true", "--core", "--conf", QStringLiteral("plugins/imageio/format/jpeg/quality=%1").arg(int(ExportQuality))}, 300000);
     if (!ran.ok || !QFileInfo::exists(made))
         return fail(QStringLiteral("darktable-cli export failed: %1").arg(ran.err.left(200)));
     QFile::remove(out);

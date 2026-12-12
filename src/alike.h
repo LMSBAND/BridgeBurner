@@ -52,11 +52,13 @@ struct AlikeReading {
 
 // Of a picture of the photo, about 1200 across.
 AlikeReading readAlike(const QImage &picture, const QString &name, const QString &taken);
+// ...of the photo itself (a RAW file from the picture it holds): read at that size, and when it was taken
+AlikeReading readAlikeOf(const QString &path);
 
 struct AlikeDistances {
     float layout = 9, edges = 9, tone = 9;
     float touch = 0;                // the evidence of the best pose: of the touches it could make, how many found what was looked for
-    bool nearFrame = false;         // its numbers within a few of each other, or taken the same minute
+    bool nearFrame = false;         // its numbers within 10 of each other, or taken within 2 minutes
     int agree = 0;                  // how many columns agree
 };
 AlikeDistances alikeDistances(const AlikeReading &a, const AlikeReading &b);

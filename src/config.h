@@ -9,7 +9,9 @@ namespace bb {
 
 extern const QStringList kSubdirs;      // RAW, JPEG, Video, Other: what a project is made of
 extern const char *const kExportsDir;   // Exports: the Quick JPGs
-enum { ThumbnailSize = 300, ThumbnailQuality = 85, PreviewMax = 2000, PreviewQuality = 90 };
+extern const char *const kMetadataFile; // .metadata.json: what the project says of its photos
+extern const char *const kGimpDir;      // .gimp_temp: the TIFFs made for GIMP, and its projects
+enum { ThumbnailSize = 300, ThumbnailQuality = 85, PreviewMax = 2000, PreviewQuality = 90, ExportQuality = 95 };
 
 enum class FileType { Image, Raw, Video, Other };
 bool isImageExt(const QString &ext);    // ext: ".jpg", lower case

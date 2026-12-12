@@ -9,7 +9,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
 #include <QMap>
 #include <QRandomGenerator>
 #include <QSet>
@@ -179,6 +178,17 @@ bool Importer::gopro(const QString &path)
     return it.value();
 }
 
+// The path, or (it is taken) the same with _1, _2... before its extension: nothing is written over.
+static QString freeName(const QString &path)
+{
+    const QFileInfo info(path);
+    const QString dir = info.absolutePath(), base = stemOf(info.fileName()), ext = extOf(info.fileName());
+    QString free = path;
+    for (int again = 1; QFileInfo::exists(free); ++again)
+        free = dir + "/" + QStringLiteral("%1_%2%3").arg(base).arg(again).arg(ext);
+    return free;
+}
+
 void Importer::run()
 {
     ImportResult result;
@@ -219,7 +229,7 @@ void Importer::run()
         counters[subdir] = nextFileNumber(project + "/" + subdir, o.prefix);
 
     // The project's notes: a new project's are these; an existing one's get these added under a date.
-    const bool had = QFileInfo::exists(project + "/.metadata.json");
+    const bool had = QFileInfo::exists(project + "/" + kMetadataFile);
     QJsonObject metadata = loadMetadata(project);
     const QString now = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
     metadata["last_import"] = now;
@@ -241,11 +251,8 @@ void Importer::run()
             break;
         }
         const QString filename = QFileInfo(t.path).fileName(), ext = extOf(filename);
-        QString name = o.prefix.isEmpty() ? filename : QStringLiteral("%1_%2%3").arg(o.prefix).arg(counters[t.subdir], 4, 10, QLatin1Char('0')).arg(ext);
-        QString dest = project + "/" + t.subdir + "/" + name;
-        const QString base = stemOf(name);
-        for (int again = 1; QFileInfo::exists(dest); ++again)      // a name that is taken
-            dest = project + "/" + t.subdir + "/" + QStringLiteral("%1_%2%3").arg(base).arg(again).arg(ext);
+        const QString name = o.prefix.isEmpty() ? filename : QStringLiteral("%1_%2%3").arg(o.prefix).arg(counters[t.subdir], 4, 10, QLatin1Char('0')).arg(ext);
+        const QString dest = freeName(project + "/" + t.subdir + "/" + name);
         QString why;
         if (copyFile(t.path, dest, o.deleteOriginals, &why)) {
             ++counters[t.subdir];
@@ -268,9 +275,9 @@ void Importer::run()
                 break;
             }
             const QString input = toConvert[i], filename = QFileInfo(input).fileName();
-            const QString out = project + "/Video/"
-                                + (o.prefix.isEmpty() ? stemOf(filename) : QStringLiteral("%1_%2").arg(o.prefix).arg(counter, 4, 10, QLatin1Char('0')))
-                                + preset.extension;
+            const QString out = freeName(project + "/Video/"
+                                         + (o.prefix.isEmpty() ? stemOf(filename) : QStringLiteral("%1_%2").arg(o.prefix).arg(counter, 4, 10, QLatin1Char('0')))
+                                         + preset.extension);
             emit converting(100.0 * i / toConvert.size(), result.converted, toConvert.size(), filename);
             const Converted c = convertVideo(input, out, preset, [&](double percent) {
                 emit converting((i + percent / 100) / toConvert.size() * 100, result.converted, toConvert.size(), filename);

@@ -1,12 +1,13 @@
 #include "alike.h"
+#include "config.h"
+#include "grid.h"
+#include "images.h"
 
 #include <QDateTime>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <atomic>
-#include <thread>
 #include <vector>
 
 namespace bb {
@@ -15,7 +16,7 @@ namespace {
 
 // How far a column's reading may be from another's and still agree (worked out on bursts and
 // on photos that are not of the same thing: see tools/alikecheck.cpp).
-float g_layoutTol = 0.45f, g_edgesTol = 0.30f, g_toneTol = 0.25f;
+const float g_layoutTol = 0.45f, g_edgesTol = 0.30f, g_toneTol = 0.25f;
 
 // luminance, and two of colour, of a picture made w × h
 struct Planes {
@@ -62,14 +63,7 @@ QVector<float> cells(const Planes &p, const QVector<float> &plane, int cols, int
     return sum;
 }
 
-float percentile(QVector<float> v, double at)
-{
-    if (v.isEmpty())
-        return 0;
-    const int k = std::clamp(int(at * (v.size() - 1)), 0, int(v.size()) - 1);
-    std::nth_element(v.begin(), v.begin() + k, v.end());
-    return v[k];
-}
+float percentile(QVector<float> v, double at) { return nearestQuantile(v, at); }
 
 // |Laplacian| over tiles of `tile` square: each tile's mean
 QVector<float> tileEnergy(const Planes &p, int tile)
@@ -295,6 +289,11 @@ float touchEvidence(const AlikeReading &a, const AlikeReading &b)
 
 }  // namespace
 
+AlikeReading readAlikeOf(const QString &path)
+{
+    return readAlike(loadImage(path, 1200), stemOf(path), photoFacts(path).taken);
+}
+
 AlikeDistances alikeDistances(const AlikeReading &a, const AlikeReading &b)
 {
     AlikeDistances d;
@@ -343,21 +342,15 @@ QVector<QVector<int>> alikeSets(const QVector<AlikeReading> &readings)
     std::vector<std::vector<int>> near(n);
     {
         std::vector<std::vector<int>> found(n);
-        std::atomic<int> next{0};
-        std::vector<std::thread> pool;
-        for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t) {
-            pool.emplace_back([&] {
-                for (int i; (i = next++) < n;) {
-                    if (!readings[i].ok)
-                        continue;
-                    for (int j = i + 1; j < n; ++j)
-                        if (readings[j].ok && alike(readings[i], readings[j]))
-                            found[i].push_back(j);
-                }
-            });
-        }
-        for (auto &t : pool)
-            t.join();
+        shareOut(n, [&](int from, int to) {
+            for (int i = from; i < to; ++i) {
+                if (!readings[i].ok)
+                    continue;
+                for (int j = i + 1; j < n; ++j)
+                    if (readings[j].ok && alike(readings[i], readings[j]))
+                        found[i].push_back(j);
+            }
+        });
         for (int i = 0; i < n; ++i)
             for (int j : found[i]) {
                 near[i].push_back(j);

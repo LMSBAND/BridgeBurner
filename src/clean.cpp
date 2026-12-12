@@ -22,7 +22,6 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
-#include <numeric>
 #include <random>
 #include <thread>
 
@@ -92,22 +91,6 @@ Sites sitesOf(const RawFrame &f)
     }
     s.ok = reds == 1 && blues == 1 && greens == 2;
     return s;
-}
-
-double quantileOfSorted(const std::vector<double> &sorted, double q)       // (as numpy's)
-{
-    const double at = q * double(sorted.size() - 1);
-    const size_t lo = size_t(at), hi = std::min(lo + 1, sorted.size() - 1);
-    return sorted[lo] + (at - double(lo)) * (sorted[hi] - sorted[lo]);
-}
-
-inline int mirroredOnce(int i, int n)       // (d c b | a b c d | c b a)
-{
-    if (n == 1)
-        return 0;
-    while (i < 0 || i >= n)
-        i = i < 0 ? -i : 2 * (n - 1) - i;
-    return i;
 }
 
 }  // namespace
@@ -1354,7 +1337,7 @@ CleanedLight pictureLight(const QString &path, int bound)
     float undo[256];
     for (int v = 0; v < 256; ++v) {
         const float c = v / 255.0f;
-        undo[v] = c < 0.081f ? c / 4.5f : std::pow((c + 0.099f) / 1.099f, 1.0f / 0.45f);
+        undo[v] = curveUndone(c);
     }
     for (Grid &g : result.srgb)
         g = Grid(picture.width(), picture.height());
@@ -1406,6 +1389,13 @@ QString keptCleaningPath(const QString &rawPath, const QString &projectPath)
     return projectPath + "/.cleaned/" + QFileInfo(rawPath).fileName() + ".bbclean";
 }
 
+// (a kept cleaning is of the RAW file as it is now: the same size, written at the same time)
+static bool keptOf(const KeptHead &head, const QString &rawPath)
+{
+    const QFileInfo raw(rawPath);
+    return head.ok && head.rawSize == raw.size() && head.rawTime == raw.lastModified().toMSecsSinceEpoch();
+}
+
 bool hasKeptCleaning(const QString &rawPath, const QString &projectPath)
 {
     QFile file(keptCleaningPath(rawPath, projectPath));
@@ -1413,22 +1403,20 @@ bool hasKeptCleaning(const QString &rawPath, const QString &projectPath)
         return false;
     QDataStream in(&file);
     in.setVersion(QDataStream::Qt_5_12);
-    const KeptHead head = readHead(in);
-    const QFileInfo raw(rawPath);
-    return head.ok && head.rawSize == raw.size() && head.rawTime == raw.lastModified().toMSecsSinceEpoch();
+    return keptOf(readHead(in), rawPath);
 }
 
 CleanedLight keptLight(const QString &rawPath, const QString &projectPath, Brightness brightness)
 {
     CleanedLight result;
-    if (!hasKeptCleaning(rawPath, projectPath))
-        return result;
     QFile kept(keptCleaningPath(rawPath, projectPath));
     if (!kept.open(QIODevice::ReadOnly))
         return result;
     QDataStream in(&kept);
     in.setVersion(QDataStream::Qt_5_12);
     const KeptHead head = readHead(in);
+    if (!keptOf(head, rawPath))
+        return result;
     QByteArray readingsPacked, addedPacked;
     in >> readingsPacked >> addedPacked;
     const QByteArray readings = qUncompress(readingsPacked), added = qUncompress(addedPacked);

@@ -2,8 +2,8 @@
 // darktable's renders of what was edited there, full-size JPEGs.
 //
 // A RAW file is shown by the JPEG its camera put inside it: every camera does,
-// and it is found by looking for it (see rawPreview), so no RAW library is
-// needed. One that was edited in darktable is shown as darktable renders it.
+// and it is found by looking for it (see rawPreview), which is quicker than
+// developing it. One that was edited in darktable is shown as darktable renders it.
 //
 // A project keeps what was made in two folders of its own: .thumbnails and
 // .previews. A cached picture's name has a stamp of the file's path and time
@@ -44,7 +44,9 @@ struct PhotoFacts {
     double focal = 0;           // millimetres
     int width = 0, height = 0;  // upright
 };
-PhotoFacts jpegFacts(const QString &jpegPath);      // a JPEG's, from its EXIF (a RAW file's: rawFacts(), raw.h)
+PhotoFacts jpegFacts(const QString &jpegPath);
+PhotoFacts photoFacts(const QString &path);         // ...of any photo: a RAW file's or a JPEG's, as it is
+QString cameraName(const QString &make, const QString &model);     // "Canon" "Canon EOS R5" -> "Canon EOS R5"; "SONY" "ILCE-9" -> "SONY ILCE-9"      // a JPEG's, from its EXIF (a RAW file's: rawFacts(), raw.h)
 // One line of them, and how large the file is: "ISO 3200 · 1/2000 s · f/2.8 · 85 mm · SONY ILCE-9 · 3936 × 2624 · 24.1 MB · 2024-01-15 14:22"
 QString factsLine(const PhotoFacts &facts, qint64 fileSize);
 
@@ -57,6 +59,10 @@ QString thumbnail(const QString &file, const QString &projectPath);
 // darktable's render of an edited RAW (its sidecar applied), kept in
 // .previews. "": it was not edited there, there is no darktable, or it failed.
 // always: render it even if it was not edited (for a RAW with no JPEG in it).
+// darktable-cli on a RAW file (with its darktable edits, if it has them) to `out`, with what else is
+// given: one at a time. Not there: not ok, and said so.
+struct Ran;
+Ran darktableCli(const QString &raw, const QString &out, const QStringList &also, int timeoutMs);
 QString darktableRender(const QString &raw, const QString &projectPath, bool always = false);
 // What the lightbox shows of a file: read from where the project keeps it, if it
 // is kept there; made (and, with a bound, kept) if not.

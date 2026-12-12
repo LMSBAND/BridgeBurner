@@ -42,9 +42,8 @@ void initResources()
 }
 
 namespace colour {
-const char *const teal = "#008080", *const cyan = "#00FFFF", *const magenta = "#FF00FF", *const yellow = "#FFFF00", *const lime = "#00FF00",
-           *const silver = "#C0C0C0", *const gray = "#808080", *const black = "#000000", *const white = "#FFFFFF";
-const char *const bg = "#1a1a2e", *const bgSecondary = "#16213e", *const card = "#0f3460", *const danger = "#ff4444";
+const char *const lime = "#00FF00", *const silver = "#C0C0C0", *const gray = "#808080", *const black = "#000000", *const white = "#FFFFFF",
+           *const danger = "#ff4444";
 }
 
 const QVector<Scheme> &schemes()
@@ -156,7 +155,7 @@ QToolTip { background: #000000; color: #00FFFF; border: 1px solid #00FFFF; }
     const QVector<QPair<QString, QString>> colours = {
         {from.ground, to.ground}, {from.panel, to.panel}, {from.card, to.card}, {from.bar, to.bar}, {from.accent, to.accent},
         {from.hot, to.hot}, {from.mark, to.mark}, {from.button, to.button}, {"@well", to.well}, {"@ink", to.ink},
-        {"@loud", qGray(QColor(to.hot).rgb()) < 120 ? to.accent : to.hot},
+        {"@loud", to.loud()},
     };
     QString out;
     out.reserve(sheet.size());

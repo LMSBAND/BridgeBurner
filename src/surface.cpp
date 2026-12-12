@@ -246,12 +246,10 @@ bool Surface::open()
         }
     }
     if (card < 0) {
-        m_why = QStringLiteral("no control surface is plugged in");
         return false;
     }
     m_fd = ::open(QFile::encodeName(QStringLiteral("/dev/snd/midiC%1D0").arg(card)).constData(), O_RDWR | O_NONBLOCK);
     if (m_fd < 0) {
-        m_why = errno == EBUSY ? QStringLiteral("%1 is in use by another program").arg(m_name) : QStringLiteral("%1 could not be opened (%2)").arg(m_name, QString::fromLocal8Bit(std::strerror(errno)));
         return false;
     }
     m_notifier = new QSocketNotifier(m_fd, QSocketNotifier::Read, this);
@@ -271,7 +269,6 @@ bool Surface::open()
             destination = MIDIGetDestination(i);
     }
     if (!source) {
-        m_why = QStringLiteral("no control surface is plugged in");
         return false;
     }
     MIDIClientRef client = 0;
@@ -282,7 +279,6 @@ bool Surface::open()
         || MIDIPortConnectSource(in, source, nullptr) != noErr) {
         if (client)
             MIDIClientDispose(client);
-        m_why = QStringLiteral("%1 could not be opened").arg(m_name);
         return false;
     }
     m_client = client;
@@ -310,12 +306,10 @@ bool Surface::open()
         }
     }
     if (inAt == UINT(-1)) {
-        m_why = QStringLiteral("no control surface is plugged in");
         return false;
     }
     HMIDIIN in = nullptr;
     if (midiInOpen(&in, inAt, DWORD_PTR(&winRead), DWORD_PTR(this), CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
-        m_why = QStringLiteral("%1 is in use by another program").arg(m_name);
         return false;
     }
     midiInStart(in);
@@ -327,7 +321,6 @@ bool Surface::open()
     m_open = true;
     return true;
 #else
-    m_why = QStringLiteral("control surfaces are not had on this system");
     return false;
 #endif
 }

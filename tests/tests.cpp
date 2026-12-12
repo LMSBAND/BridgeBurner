@@ -1230,6 +1230,13 @@ static void test_clean()
 // ---- light and colour -----------------------------------------------------------------------
 static void test_light()
 {
+    // a revived spot as large as one may be drawn is as large when read back
+    {
+        Look big;
+        big.heal.push_back(Look::Spot{0.5, 0.5, 0.2});
+        const Look back = Look::fromJson(big.toJson());
+        CHECK(back.heal.size() == 1 && std::abs(back.heal[0].r - 0.2) < 1e-9);
+    }
     // a Look is kept as it was given, and one that asks for nothing takes no room
     Look look;
     look.exposure = 0.5;
@@ -2019,9 +2026,21 @@ static void test_window()
         Project after(birds);
         after.load();
         CHECK_EQ(after.culledCount(), 2);
+        after.keep("b_0004.jpg");           // (marked on its own since: taking back the Cull leaves it kept)
+        at->refresh();
         CHECK(at->undoMarks());             // taken back: nothing culled
         after.load();
         CHECK_EQ(after.culledCount(), 0);
+        CHECK_EQ(after.keptCount(), 1);
+        after.markAll({"b_0004.jpg"}, true);
+        after.markAll(QStringList(), true);
+        {
+            QJsonObject m = loadMetadata(birds);
+            m["culled_files"] = QJsonArray();
+            m["kept_files"] = QJsonArray();
+            saveMetadata(birds, m);
+        }
+        at->refresh();
         CHECK(!at->undoMarks());            // (nothing more)
         QTimer::singleShot(300, [&] {
             if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))

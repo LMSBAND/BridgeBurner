@@ -65,6 +65,13 @@ public:
     bool cull(const QString &filename);
     bool keep(const QString &filename);
     bool markAll(const QStringList &filenames, bool culled);    // every one of them culled, or kept: written once
+    // Whether each of these files is culled, kept or neither, as the project has it now; and put back so
+    enum class Mark { None, Culled, Kept };
+    QHash<QString, Mark> marksOf(const QStringList &filenames) const;
+    bool setMarksOf(const QHash<QString, Mark> &marks);
+    bool setLookAlikes(const QJsonObject &lookAlikes);       // the sets of look-alikes found ("look_alikes")
+    // The metadata as it is on disk now, changed by `change`, written back, and kept here: false if it could not be written
+    bool editMetadata(const std::function<void(QJsonObject &)> &change);
     bool setNotes(const QString &notes);
     struct Deleted {
         QStringList deleted;

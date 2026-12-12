@@ -123,6 +123,16 @@ private:
 namespace {
 const int kPanelWidth = 300;
 
+// The Look's field each slider is, in the order of the sliders; and how far a slider's step goes
+// (exposure: two stops either way; the rest -1 to 1), and how its value is written beside it.
+static double Look::*const kSliderField[] = {&Look::exposure, &Look::contrast, &Look::highlights, &Look::shadows, &Look::blacks, &Look::whites,
+                                             &Look::film, &Look::vignette, &Look::warmth, &Look::tint, &Look::vibrance, &Look::saturation};
+static double sliderSteps(int i) { return i == 0 ? 50.0 : 100.0; }
+// (a photo the sliders can work on: a RAW or a picture, not an export)
+static bool isAdjustable(const FileInfo &f) { return (f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport; }
+static QString sliderText(int i, int value) { return i == 0 ? QString::number(value / 50.0, 'f', 2) : QString::number(value); }
+
+
 // A RAW file as it is, small enough to develop again as a slider moves. Null if it cannot be read.
 std::shared_ptr<SmallRaw> readSmall(const QString &file, Brightness mode)
 {
@@ -172,17 +182,14 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_next = button(QString::fromUtf8("\xE2\x86\x92"), "arrow");
     for (QPushButton *b : {m_close, m_prev, m_next})
         b->setParent(this);
-    // Side by side, and whether the photo as it was is made as bright as the edit: at the top of the left.
+    // The box at the top of the left that holds a picked face's own sliders.
     m_compareBox = new QWidget(this);
     m_compareBox->setObjectName("compareBox");
     m_compareBox->setAttribute(Qt::WA_StyledBackground);
-    m_compareBox->setStyleSheet("#compareBox { background: rgba(20, 20, 30, 220); border: 1px solid #404050; border-radius: 6px; } QCheckBox { color: #E0E0E0; }");
-    {
-        auto *column = new QVBoxLayout(m_compareBox);
-        column->setContentsMargins(8, 0, 8, 8);
-        column->setSpacing(6);
-
-    }
+    m_compareBox->setStyleSheet("#compareBox { background: rgba(20, 20, 30, 220); border: 1px solid #404050; border-radius: 6px; }");
+    auto *faceColumn = new QVBoxLayout(m_compareBox);
+    faceColumn->setContentsMargins(8, 0, 8, 8);
+    faceColumn->setSpacing(6);
     {
         m_spotBox = new QWidget;
         m_spotBox->setObjectName("spotBox");
@@ -204,6 +211,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
             m_spotSliders[k] = new QSlider(Qt::Horizontal);
             m_spotSliders[k]->setObjectName(QStringLiteral("spot%1").arg(k));
             m_spotSliders[k]->setRange(-100, 100);
+            m_spotSliders[k]->setPageStep(10);
             m_spotSliders[k]->setFocusPolicy(Qt::NoFocus);
             line->addWidget(m_spotSliders[k], 1);
             m_spotValues[k] = new QLabel("0");
@@ -225,12 +233,15 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         hint->setWordWrap(true);
         hint->setStyleSheet("color: #A0A0A0; font-size: 10px;");
         spot->addWidget(hint);
-        m_compareBox->layout()->addWidget(m_spotBox);
+        faceColumn->addWidget(m_spotBox);
         m_spotBox->hide();
     }
     m_compareBox->hide();
     m_guide = new QLabel(this);
     m_guide->setObjectName("guide");
+    m_guide->setStyleSheet(QStringLiteral("QLabel#guide { color: #C8C8C8; font-size: 11px; background: rgba(20, 20, 30, 200); "
+                                          "border: 1px solid #404050; border-radius: 6px; padding: 8px; }"));
+    m_guide->setFixedWidth(240);
     m_guide->setWordWrap(true);
     m_guide->setTextFormat(Qt::RichText);
     m_guide->setAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -388,7 +399,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         line->addWidget(m_values[i]);
         rows->addLayout(line);
         connect(m_sliders[i], &QSlider::valueChanged, this, [this, i](int v) {
-            m_values[i]->setText(i == 0 ? QString::number(v / 50.0, 'f', 2) : QString::number(v));
+            m_values[i]->setText(sliderText(i, v));
             lookChanged();
             surfaceShow();
         });
@@ -457,7 +468,6 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_matchBox = new QCheckBox(tr("As bright"));
     m_matchBox->setObjectName("matchLight");
     m_matchBox->setFocusPolicy(Qt::NoFocus);
-    m_matchBox->setStyleSheet("QCheckBox { color: #E0E0E0; }");
     m_matchBox->setToolTip(tr("Side by side, the photo as it was made as bright as the edit, so what is compared is the rest"));
     m_matchLight = QSettings().value("compare_match", true).toBool();
     m_matchBox->setChecked(m_matchLight);
@@ -583,7 +593,7 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_recentOrder = button(tr("Latest"));
     m_recentOrder->setObjectName("recentOrder");
     m_recentOrder->setFocusPolicy(Qt::NoFocus);
-    m_recentOrder->setToolTip(tr("Which settings ◀ steps back through: the latest made, the most used this session, or the latest used this session"));
+    m_recentOrder->setToolTip(tr("Which settings < steps back through: the latest made, the most used this session, or the latest used this session"));
     recently->insertWidget(1, m_recentOrder, 1);
     connect(m_recentOrder, &QPushButton::clicked, this, [this] {
         m_recentHow = (m_recentHow + 1) % 3;
@@ -688,10 +698,7 @@ void Lightbox::shut()
     m_beforeImage = QImage();
     m_beforeOf.clear();
     m_adjusted = QImage();
-    m_whole = QImage();
-    m_wholeOf.clear();
-    m_plainWhole.reset();
-    m_plainWholeOf.clear();
+    dropWhole();
     dropClean();
     emit closed();
 }
@@ -723,7 +730,7 @@ void Lightbox::ask(int index)
     if (f.type == FileType::Other || m_had.contains(f.filepath))
         return;         // (a video is asked for too: a still of it)
     const QString adjusted = adjustedPicture(f.filepath, m_project->path());
-    if ((f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport && QFileInfo::exists(adjusted) && !m_project->look(f.filepath).isPlain()) {
+    if (isAdjustable(f) && QFileInfo::exists(adjusted) && !m_project->look(f.filepath).isPlain()) {
         const QString file = f.filepath;
         auto image = std::make_shared<QImage>();
         m_loader->run(this, [=] { image->load(adjusted); }, [=] {
@@ -759,9 +766,8 @@ void Lightbox::showCurrent()
     if (photo && !m_factsOf.contains(f.filepath)) {
         const QString file = f.filepath;
         const qint64 size = f.size;
-        const bool raw = f.type == FileType::Raw && !f.isExport;
         auto line = std::make_shared<QString>();
-        m_loader->run(this, [=] { *line = factsLine(raw ? rawFacts(file) : jpegFacts(file), size); }, [=] {
+        m_loader->run(this, [=] { *line = factsLine(photoFacts(file), size); }, [=] {
             m_factsOf.insert(file, *line);
             if (currentFile() == file) {
                 m_facts->setProperty("whole", *line);
@@ -776,7 +782,7 @@ void Lightbox::showCurrent()
     m_darktable->setVisible(photo && editors);
     m_quick->setVisible(photo && !f.isExport);
     const bool raw = f.type == FileType::Raw && !f.isExport;
-    const bool adjustable = (raw || f.type == FileType::Image) && !f.isExport;     // (a JPEG too: the sliders, not the cleaning)
+    const bool adjustable = isAdjustable(f);     // (a JPEG too: the sliders, not the cleaning)
     m_adjust->setVisible(adjustable);
     showPanel(adjustable && m_adjust->isChecked());
     m_cleanButton->setVisible(raw);
@@ -836,11 +842,7 @@ void Lightbox::showCurrent()
     cleanState();
     surfaceOn(m_panel->isVisible());
     if (m_panel->isVisible()) {
-        slidersTo(m_project->look(f.filepath));
-        m_own = m_project->look(f.filepath);
-        remember(f.filepath, m_own);
-        recentFill();
-        loadSmall();
+        slidersOut(f.filepath);
     } else if (raw && m_cleanOf != f.filepath && hasKeptCleaning(f.filepath, m_project->path())) {
         startClean(f.filepath);         // cleaned before: it is read back, and shown cleaned
     } else if (m_hasLook) {
@@ -932,7 +934,7 @@ void Lightbox::quickJpg()
     Project::Glass glass;
     if (m_loupe && m_pinned && (raw || f.type == FileType::Image) && showsAdjusted()) {
         const QRect photo = photoRect();
-        const int r = qBound(90, qMin(width(), height()) / 5, 220);
+        const int r = glassRadius();
         glass.x = m_pinAt.x();
         glass.y = m_pinAt.y();
         glass.wide = double(r) / qMax(1, photo.width());
@@ -981,7 +983,7 @@ void Lightbox::adjust(bool on)
     if (m_files.isEmpty())
         return;
     const FileInfo &f = m_files[m_index];
-    const bool adjustable = (f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport;
+    const bool adjustable = isAdjustable(f);
     m_adjust->setChecked(on && adjustable);
     showPanel(on && adjustable);
     if (m_panel->isVisible())
@@ -991,11 +993,7 @@ void Lightbox::adjust(bool on)
         keepLook();
     arrange();
     if (m_panel->isVisible()) {
-        slidersTo(m_project->look(f.filepath));
-        m_own = m_project->look(f.filepath);
-        remember(f.filepath, m_own);
-        recentFill();
-        loadSmall();
+        slidersOut(f.filepath);
     }
     m_fittedOf.clear();
     update();
@@ -1003,10 +1001,10 @@ void Lightbox::adjust(bool on)
 
 Look Lightbox::slidersLook() const
 {
+    static_assert(sizeof kSliderField / sizeof *kSliderField == Sliders, "a field for every slider");
     Look l;
-    double *to[Sliders] = {&l.exposure, &l.contrast, &l.highlights, &l.shadows, &l.blacks, &l.whites, &l.film, &l.vignette, &l.warmth, &l.tint, &l.vibrance, &l.saturation};
     for (int i = 0; i < Sliders; ++i)
-        *to[i] = m_sliders[i]->value() / (i == 0 ? 50.0 : 100.0);      // exposure: two stops either way
+        l.*kSliderField[i] = m_sliders[i]->value() / sliderSteps(i);
     std::copy(m_crop, m_crop + 4, l.crop);
     l.quarter = m_quarter;
     l.angle = m_angle;
@@ -1032,20 +1030,15 @@ void Lightbox::slidersTo(const Look &l)
     for (int i = 0; i < Look::Bands; ++i)
         std::copy(l.mix[i], l.mix[i] + 4, m_mix[i]);
     mixBand(m_mixBand);
-    const struct Shown {
-        Lightbox *box;
-        ~Shown() { box->surfaceShow(); }        // (once the sliders are where the Look has them)
-    } shown{this};
-    const double from[Sliders] = {l.exposure, l.contrast, l.highlights, l.shadows, l.blacks, l.whites, l.film, l.vignette, l.warmth, l.tint, l.vibrance, l.saturation};
     for (int i = 0; i < Sliders; ++i) {
         const QSignalBlocker quiet(m_sliders[i]);
-        m_sliders[i]->setValue(qRound(from[i] * (i == 0 ? 50.0 : 100.0)));
-        m_values[i]->setText(i == 0 ? QString::number(m_sliders[i]->value() / 50.0, 'f', 2) : QString::number(m_sliders[i]->value()));
+        m_sliders[i]->setValue(qRound(l.*kSliderField[i] * sliderSteps(i)));
+        m_values[i]->setText(sliderText(i, m_sliders[i]->value()));
     }
+    surfaceShow();          // (once the sliders are where the Look has them)
 }
 
-// The light and colour of another photo's settings on this one. What is this photo's alone
-// (its crop, its healed spots) stays as it is.
+// Settings of another photo's, used: counted, for the order "most used".
 void Lightbox::used(const QString &name)
 {
     if (name.isEmpty())
@@ -1088,27 +1081,44 @@ static Look lightAndColour(Look look)
     return look;
 }
 
+// (all of them, kept in the settings as one JSON object: name -> Look)
+static QJsonObject profilesKept()
+{
+    return QJsonDocument::fromJson(QSettings().value("profiles").toByteArray()).object();
+}
+
+static void keepProfiles(const QJsonObject &all)
+{
+    QSettings().setValue("profiles", QJsonDocument(all).toJson(QJsonDocument::Compact));
+}
+
 bool Lightbox::saveProfile(const QString &name, const Look &look)
 {
     if (name.trimmed().isEmpty())
         return false;
-    QSettings settings;
-    QJsonObject all = QJsonDocument::fromJson(settings.value("profiles").toByteArray()).object();
+    QJsonObject all = profilesKept();
     all[name.trimmed()] = lightAndColour(look).toJson();
-    settings.setValue("profiles", QJsonDocument(all).toJson(QJsonDocument::Compact));
+    keepProfiles(all);
     return true;
+}
+
+void Lightbox::removeProfile(const QString &name)
+{
+    QJsonObject all = profilesKept();
+    all.remove(name);
+    keepProfiles(all);
 }
 
 QStringList Lightbox::profileNames()
 {
-    QStringList names = QJsonDocument::fromJson(QSettings().value("profiles").toByteArray()).object().keys();
+    QStringList names = profilesKept().keys();
     names.sort(Qt::CaseInsensitive);
     return names;
 }
 
 Look Lightbox::profile(const QString &name)
 {
-    return Look::fromJson(QJsonDocument::fromJson(QSettings().value("profiles").toByteArray()).object().value(name).toObject());
+    return Look::fromJson(profilesKept().value(name).toObject());
 }
 
 void Lightbox::profilesFill()
@@ -1116,23 +1126,18 @@ void Lightbox::profilesFill()
     const QSignalBlocker quiet(m_profiles);
     m_profiles->clear();
     m_profiles->addItem(tr("Profiles..."), QString());
-    for (const QString &name : profileNames())
+    const QStringList names = profileNames();
+    for (const QString &name : names)
         m_profiles->addItem(tr("Use: %1").arg(name), name);
     m_profiles->addItem(tr("Save these settings as a profile..."), QStringLiteral("\nsave"));
-    if (!profileNames().isEmpty())
+    if (!names.isEmpty())
         m_profiles->addItem(tr("Delete a profile..."), QStringLiteral("\ndelete"));
     m_profiles->setCurrentIndex(0);
 }
 
 void Lightbox::putOn(Look look)
 {
-    look = lightAndColour(look);
-    std::copy(m_crop, m_crop + 4, look.crop);
-    look.quarter = m_quarter;
-    look.angle = m_angle;
-    look.heal = m_heal;
-    look.spotlights = m_spots;
-    slidersTo(look);
+    slidersTo(slidersLook().placedLike(lightAndColour(look)));
     lookChanged();
 }
 
@@ -1157,10 +1162,7 @@ void Lightbox::profilePicked(int index)
         bool ok = false;
         const QString name = QInputDialog::getItem(this, tr("Delete a Profile"), tr("Which profile?"), profileNames(), 0, false, &ok);
         if (ok && !name.isEmpty()) {
-            QSettings settings;
-            QJsonObject all = QJsonDocument::fromJson(settings.value("profiles").toByteArray()).object();
-            all.remove(name);
-            settings.setValue("profiles", QJsonDocument(all).toJson(QJsonDocument::Compact));
+            removeProfile(name);
             profilesFill();
         }
     } else if (!what.isEmpty()) {
@@ -1168,6 +1170,8 @@ void Lightbox::profilePicked(int index)
     }
 }
 
+// The light and colour of another photo's settings on this one. What is this photo's alone
+// (its crop, its healed spots) stays as it is.
 void Lightbox::recent(int by)
 {
     const int to = qBound(-1, m_recentAt + by, m_recent.size() - 1);
@@ -1177,12 +1181,7 @@ void Lightbox::recent(int by)
     Look look = to < 0 ? m_own : m_recent[to].second;
     if (to >= 0)
         used(m_recent[to].first);
-    std::copy(m_crop, m_crop + 4, look.crop);
-    look.quarter = m_quarter;
-    look.angle = m_angle;
-    look.heal = m_heal;
-    look.spotlights = m_spots;
-    slidersTo(look);
+    slidersTo(slidersLook().placedLike(look));
     recentState();
     lookChanged();
 }
@@ -1197,7 +1196,7 @@ QSlider *Lightbox::surfaceSlider(int strip) const
 {
     if (strip < 0 || strip > 7)
         return nullptr;
-    return m_bank == 0 ? m_sliders[strip] : strip < 4 ? m_sliders[8 + strip] : m_mixSliders[strip - 4];
+    return m_bank == 0 ? m_sliders[strip] : strip < 4 ? m_sliders[kFirstOfColour + strip] : m_mixSliders[strip - 4];
 }
 
 void Lightbox::surfaceShow(int only)
@@ -1213,7 +1212,7 @@ void Lightbox::surfaceShow(int only)
         QString name = QString::fromLatin1(m_bank == 0 ? light[strip] : colour[strip]);
         if (m_bank == 1 && strip >= 4)
             name = QString::fromLatin1(Look::bandName(m_mixBand)).left(3) + " " + name.left(3);     // "gre Hue": which band it is for
-        const QString value = m_bank == 0 && strip == 0 ? QString::number(slider->value() / 50.0, 'f', 2) : QString::number(slider->value());
+        const QString value = m_bank == 0 ? sliderText(strip, slider->value()) : QString::number(slider->value());
         if (!m_surface->touched(strip))     // (a fader that is held is the hand's, not the motor's)
             m_surface->fader(strip, qRound((slider->value() + 100) / 200.0 * 16383));
         m_surface->text(0, strip, name);
@@ -1311,14 +1310,15 @@ void Lightbox::findFaces()
     const Grid *rgb = m_small->srgb;
     Grid light(rgb[0].w, rgb[0].h);
     for (size_t i = 0; i < light.v.size(); ++i)
-        light.v[i] = 0.2126f * rgb[0].v[i] + 0.7152f * rgb[1].v[i] + 0.0722f * rgb[2].v[i];
+        light.v[i] = luminance(rgb[0].v[i], rgb[1].v[i], rgb[2].v[i]);
     const int turn = m_small->frame.turn, w = light.w, h = light.h;
     for (const Face &face : facesIn(light, turn, 0.0f)) {
         // its square's middle, as a share of the upright picture
         const double cx = face.x + face.size / 2, cy = face.y + face.size / 2;
         Look::Spotlight s;
-        s.x = turn == 90 ? 1 - cy / h : turn == 270 ? cy / h : turn == 180 ? 1 - cx / w : cx / w;
-        s.y = turn == 90 ? cx / w : turn == 270 ? 1 - cx / w : turn == 180 ? 1 - cy / h : cy / h;
+        const QPointF up = uprightOfSensor(cx, cy, turn, w, h);
+        s.x = up.x();
+        s.y = up.y();
         s.size = face.size / double(turn == 90 || turn == 270 ? h : w);
         m_found.push_back(s);
     }
@@ -1560,6 +1560,28 @@ void Lightbox::mixState()
     }
 }
 
+// The sliders out for a photo: where its Look has them, its own settings first among the recent ones, and its picture read to work on.
+// The whole pictures the glass reads (the photo's, as it is, and as it was): large, so let go of together.
+void Lightbox::dropWhole()
+{
+    m_whole = QImage();
+    m_wholeOf.clear();
+    m_plainWhole.reset();
+    m_plainWholeOf.clear();
+    m_wholeBefore = QImage();
+    m_wholeBeforeOf.clear();
+    m_fittedBefore = QPixmap();
+}
+
+void Lightbox::slidersOut(const QString &file)
+{
+    m_own = m_project->look(file);
+    slidersTo(m_own);
+    remember(file, m_own);
+    recentFill();
+    loadSmall();
+}
+
 void Lightbox::remember(const QString &file, const Look &look)
 {
     Past &past = m_past[file];
@@ -1703,7 +1725,7 @@ static double meanLight(const QImage &picture)
     for (int y = 0; y < rgb.height(); y += step) {
         const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
         for (int x = 0; x < rgb.width(); x += step, ++n)
-            sum += 0.2126 * linear(qRed(line[x])) + 0.7152 * linear(qGreen(line[x])) + 0.0722 * linear(qBlue(line[x]));
+            sum += luminance(float(linear(qRed(line[x]))), float(linear(qGreen(line[x]))), float(linear(qBlue(line[x]))));
     }
     return n ? sum / n : 0;
 }
@@ -1825,7 +1847,7 @@ void Lightbox::dropClean()
 }
 
 // The file cleaned and sharpened, once: the sliders then work on that, the lightbox
-// shows it, and a Clean JPG of it has only to be developed and written.
+// shows it, and a Quick JPG of it has only to be developed and written.
 void Lightbox::startClean(const QString &file, bool again)
 {
     dropClean();
@@ -1972,11 +1994,10 @@ void Lightbox::openInGimp()
     QPushButton *cancel = button(tr("Cancel"), "link");
     connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     box->addWidget(cancel);
-    if (dialog.exec() != QDialog::Accepted || picked < 0) {
-        setFocus();
-        return;
-    }
+    const bool chosen = dialog.exec() == QDialog::Accepted && picked >= 0;
     setFocus();
+    if (!chosen)
+        return;
     gimpWith(choices[picked].path, choices[picked].type == "rebuild");
 }
 
@@ -2088,9 +2109,9 @@ QPointF Lightbox::pictureShare(const QPoint &at, bool *onIt) const
     const QRect photo = photoRect();
     *onIt = photo.contains(at);
     QPointF share((at.x() - photo.left() + 0.5) / qMax(1, photo.width()), (at.y() - photo.top() + 0.5) / qMax(1, photo.height()));
-    if (m_loupe && !m_whole.isNull() && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(currentFile() + "\n"))) {
+    if (m_loupe && haveWhole()) {
         const QPoint middle = m_pinned ? QPoint(photo.left() + int(m_pinAt.x() * photo.width()), photo.top() + int(m_pinAt.y() * photo.height())) : m_pointer;
-        const int r = qBound(90, qMin(width(), height()) / 5, 220);
+        const int r = glassRadius();
         const QPoint off = at - middle;
         if (photo.contains(middle) && off.x() * off.x() + off.y() * off.y() <= r * r) {
             const double each = devicePixelRatioF() / m_zoom;       // (of the whole picture's dots to one of the lightbox's)
@@ -2112,7 +2133,7 @@ void Lightbox::healAt(const QPoint &at, double radius)
 {
     bool onIt = false;
     const QPointF share = pictureShare(at, &onIt);
-    if (!onIt || m_heal.size() >= 500)
+    if (!onIt || m_heal.size() >= Look::MostSpots)
         return;
     // (in the whole, uncropped picture: what is shown may be a part of it)
     const bool part = !m_cropping;
@@ -2124,7 +2145,7 @@ void Lightbox::healAt(const QPoint &at, double radius)
     const double r = radius >= 3 ? radius * shareOfADot(photo, underGlass, devicePixelRatioF() / m_zoom, m_whole.width()) * across : 0.005 * turnedScale();
     // (kept where it is in the upright picture, before any turn or level: the healing is done there)
     const QPointF up = uprightOf(QPointF(tx, ty));
-    m_heal.push_back(Look::Spot{up.x(), up.y(), qBound(0.0008, r / turnedScale(), 0.25)});
+    m_heal.push_back(Look::Spot{up.x(), up.y(), qBound(Look::SpotMin, r / turnedScale(), Look::SpotMax)});
     lookChanged();
 }
 
@@ -2220,7 +2241,7 @@ void Lightbox::crop(bool on)
     m_cropShape->setVisible(m_cropping);
     m_levelRow->setVisible(m_cropping);
     m_cropDrag = NoDrag;
-    setCursor(m_cropping ? Qt::CrossCursor : m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
+    setCursor(m_cropping || m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
     arrange();
     m_fittedOf.clear();
     render();           // (the whole photo while cropping; what is kept of it after)
@@ -2408,7 +2429,7 @@ void Lightbox::mousePressEvent(QMouseEvent *event)
     // (not while the sliders are out: a click that missed a slider or the crop would throw the work away. The X, or Esc, then.)
     if (!photo.contains(event->pos()) && event->pos().y() < m_name->y() - 8 && !m_panel->isVisible())
         shut();
-    else if (photo.contains(event->pos()) && !m_files.isEmpty() && m_files[m_index].type == FileType::Video)
+    else if (photo.contains(event->pos()) && video)
         play();         // a click on a video's still plays it
 }
 
@@ -2429,12 +2450,8 @@ void Lightbox::magnify(bool on)
     m_magnify->setChecked(m_loupe);
     setCursor(m_loupe ? Qt::CrossCursor : Qt::ArrowCursor);
     m_pinned = false;
-    if (!m_loupe) {
-        m_whole = QImage();         // (it is large: not kept for a glass that is put away)
-        m_wholeOf.clear();
-        m_plainWhole.reset();
-        m_plainWholeOf.clear();
-    }
+    if (!m_loupe)
+        dropWhole();        // (it is large: not kept for a glass that is put away)
     update();
 }
 
@@ -2443,7 +2460,7 @@ QString Lightbox::wholeKey() const
     if (m_files.isEmpty())
         return QString();
     const FileInfo &f = m_files[m_index];
-    if ((f.type != FileType::Raw && f.type != FileType::Image) || f.isExport)
+    if (!isAdjustable(f))
         return f.filepath;
     const bool asItWas = m_beforeOn && showsAdjusted(), cleaned = !asItWas && m_cleaned && m_cleanOf == f.filepath;
     const Look look = asItWas ? m_beforeLook : shownLook();
@@ -2466,7 +2483,7 @@ void Lightbox::askWhole()
     auto image = std::make_shared<QImage>();
     auto plain = std::make_shared<std::shared_ptr<CleanedLight>>(m_plainWholeOf == file ? m_plainWhole : nullptr);
     std::function<void()> work;
-    if ((f.type != FileType::Raw && f.type != FileType::Image) || f.isExport) {
+    if (!isAdjustable(f)) {
         work = [=] { *image = loadImage(file, 0); };
     } else {
         const bool asItWas = m_beforeOn && showsAdjusted();
@@ -2559,6 +2576,16 @@ void Lightbox::colour()
         if (slider)
             slider->setStyleSheet(sheet);
     }
+    // (the face's sliders and the level, made apart from the rest, coloured the same; and drawn by Fusion as they are, for the Mac)
+    static QStyle *const fusion = QStyleFactory::create("Fusion");
+    for (QSlider *slider : m_spotSliders) {
+        if (slider) {
+            slider->setStyle(fusion);
+            slider->setStyleSheet(sheet);
+        }
+    }
+    if (m_level)
+        m_level->setStyleSheet(sheet);
 }
 
 void Lightbox::changeEvent(QEvent *event)
@@ -2645,9 +2672,6 @@ void Lightbox::arrange()
     const bool guide = m_panel->isVisible() && w >= 1300 && QSettings().value("show_guide", true).toBool();      // (a narrower one gives the photo the room)
     m_guide->setVisible(guide);
     if (guide) {
-        m_guide->setStyleSheet(QStringLiteral("QLabel#guide { color: #C8C8C8; font-size: 11px; background: rgba(20, 20, 30, 200); "
-                                              "border: 1px solid #404050; border-radius: 6px; padding: 8px; }"));
-        m_guide->setFixedWidth(240);
         m_guide->adjustSize();
         m_guide->move(70, 64 + (m_compareBox->isVisible() ? m_compareBox->height() + 10 : 0));
         m_guide->raise();
@@ -2841,7 +2865,7 @@ void Lightbox::paintEvent(QPaintEvent *)
                          at.top() + int((m_pointer.y() - beforeAt.top() + 0.5) / beforeAt.height() * at.height()));
     // One glass: about `centre` on the photo at `photo`, from `whole` if it is here (else `fitted`, made larger).
     const auto drawGlass = [&](const QPoint &centre, const QRect &photo, const QImage &whole, bool haveWhole, const QPixmap &fitted, const QString &said) {
-        const int r = qBound(90, qMin(width(), height()) / 5, 220);
+        const int r = glassRadius();
         const QRect glass(centre - QPoint(r, r), QSize(2 * r, 2 * r));
         const double u = (centre.x() - photo.left() + 0.5) / photo.width(), v = (centre.y() - photo.top() + 0.5) / photo.height();
         QPainterPath round;
@@ -2880,7 +2904,7 @@ void Lightbox::paintEvent(QPaintEvent *)
         askWhole();
         // (while the whole picture is being made again after a change, the one from before the change
         // goes on being shown: the glass does not fall back to the soft picture and jump)
-        const bool whole = !m_whole.isNull() && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(f.filepath + "\n"));
+        const bool whole = haveWhole();
         const QString text = whole ? QStringLiteral("%1%").arg(100 * m_zoom) + (m_pinned ? tr("  (held: click to let go)") : QString()) : m_wholeOf == wholeKey() ? tr("no larger") : tr("reading the whole picture...");
         drawGlass(glassAt, at, m_whole, whole, m_fitted, text);
         // Side by side: a second glass, on the same place of the photo as it was.
@@ -2931,8 +2955,8 @@ void Lightbox::paintEvent(QPaintEvent *)
         p.setPen(QPen(QColor(scheme().accent), 1));
         const double x0 = m_crop[0], y0 = m_crop[1], wide = qMax(1e-6, m_crop[2] - m_crop[0]), tall = qMax(1e-6, m_crop[3] - m_crop[1]);
         // (where the glass is out over the picture, a spot under it is ringed as the glass shows it: there, and that large)
-        const bool glassOut = m_loupe && !m_whole.isNull() && at.contains(glassAt) && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(f.filepath + "\n"));
-        const int glassR = qBound(90, qMin(width(), height()) / 5, 220);
+        const bool glassOut = m_loupe && haveWhole() && at.contains(glassAt);
+        const int glassR = glassRadius();
         const double each = devicePixelRatioF() / m_zoom;      // (of the whole picture's dots to one of the lightbox's)
         const QPointF glassShare((glassAt.x() - at.left() + 0.5) / at.width(), (glassAt.y() - at.top() + 0.5) / at.height());
         for (const Look::Spot &spot : m_heal) {

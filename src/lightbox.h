@@ -50,8 +50,8 @@ public:
     Lightbox(Loader *loader, Toaster *toaster, QWidget *parent);
     void open(Project *project, const QVector<FileInfo> &files, int index);
     void shut();
-    void setSurface(Surface *surface);
-    void surfaceRefresh() { surfaceShow(); }    // (it was had again: its faders and screen put as the sliders are)  // a control surface, the window's: the sliders go on its faders while they are out
+    void setSurface(Surface *surface);         // a control surface, the window's: the sliders go on its faders while they are out
+    void surfaceRefresh() { surfaceShow(); }    // (it was had again: its faders and screen put as the sliders are)
     bool isOpen() const { return isVisible(); }
     int index() const { return m_index; }     // (the photo shown, of the reel)
     void reload();      // the photo again: it may have been edited in darktable meanwhile
@@ -60,11 +60,11 @@ public:
     bool showsClipping() const { return m_clipping; }
     bool comparing() const { return m_compare; }
     bool panelDetached() const { return m_panelWindow != nullptr; }
-    void setPanelDetached(bool out) { detach(out); }
     QImage beforePicture() const { return m_beforeImage; }
     Look beforeLook() const { return m_beforeLook; }
     int spotCount() const { return int(m_spots.size()); }
     static bool saveProfile(const QString &name, const Look &look);     // (light and colour only)
+    static void removeProfile(const QString &name);
     static QStringList profileNames();
     static Look profile(const QString &name);
     void useProfile(const QString &name);
@@ -259,9 +259,13 @@ private:
     QPushButton *m_detach;
     void detach(bool out);
     void showPanel(bool on);
+    void slidersOut(const QString &file);
+    void dropWhole();
+    int glassRadius() const { return qBound(90, qMin(width(), height()) / 5, 220); }      // the magnifying glass's
+    bool haveWhole() const { return !m_whole.isNull() && (m_wholeOf == wholeKey() || m_wholeOf.startsWith(currentFile() + "\n")); }   // (the whole picture, read, of the photo shown)
     QTimer *m_thumbSoon;
-    bool m_hasLook = false;             // the shown photo has adjustments kept (it is shown with them, sliders out or not)                // a moment after the picture is made again: the thumbnail made from it
-    void keepThumbnail();              // what is in it, which scrolls when the window is too short for all of it
+    bool m_hasLook = false;             // the shown photo has adjustments kept (it is shown with them, sliders out or not)
+    void keepThumbnail();
     QSlider *m_sliders[Sliders] = {};
     QPushButton *m_headings[3] = {};    // "Light", "Colour", "Mixer": each folds its section away, or out (kept so)
     QString m_colouredFor;              // the colours the sliders were last given

@@ -39,24 +39,12 @@
 #include "clean.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <vector>
 
 namespace bb {
 
 namespace {
-
-inline int mirroredOnce(int i, int n)       // (d c b | a b c d | c b a)
-{
-    if (n == 1)
-        return 0;
-    while (i < 0 || i >= n)
-        i = i < 0 ? -i : 2 * (n - 1) - i;
-    return i;
-}
 
 struct Cells {
     int w = 0, h = 0, c = 1;                // how many cells, and how many places a cell is across
@@ -395,13 +383,11 @@ Planes surfaces(const Planes &Y, Grid *standIns, int lattices, double agree, dou
     for (int k = 0; k < K; ++k)
         out.p[k] = Grid(w, h);
     Grid den(w, h, 1.0f);
-    std::vector<std::vector<double>> counts(static_cast<size_t>(h), std::vector<double>());
-    std::vector<double> total(static_cast<size_t>(lattices) + 1, 0.0);
-    std::vector<std::vector<double>> perThread;
-    std::atomic<int> slot(0);
-    perThread.resize(64, std::vector<double>(static_cast<size_t>(lattices) + 1, 0.0));
+    // (how many places each lattice spoke for: counted by each stretch of rows on its own, by the row it starts at, then added up)
+    std::vector<std::vector<double>> perStretch(static_cast<size_t>(h));
     shareOut(h, [&](int from, int to) {
-        std::vector<double> &mine = perThread[size_t(slot.fetch_add(1)) % perThread.size()];
+        std::vector<double> &mine = perStretch[size_t(from)];
+        mine.assign(static_cast<size_t>(lattices) + 1, 0.0);
         for (int y = from; y < to; ++y) {
             const int py = y + pad;
             for (int x = 0; x < w; ++x) {
@@ -461,7 +447,7 @@ Planes surfaces(const Planes &Y, Grid *standIns, int lattices, double agree, dou
     });
     if (shares) {
         shares->assign(static_cast<size_t>(lattices) + 1, 0.0);
-        for (const std::vector<double> &c : perThread) {
+        for (const std::vector<double> &c : perStretch) {
             for (size_t i = 0; i < c.size(); ++i)
                 (*shares)[i] += c[i] / (double(w) * h);
         }

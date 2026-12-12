@@ -57,11 +57,9 @@ public:
     static QStringList devices();                       // the MIDI devices there are, by name
     static QString chosen();                            // the one named in the settings ("": found by its name)
     static void choose(const QString &name);
-    bool open();            // false: there is none, or another program has it (why() says)
+    bool open();            // false: there is none, or another program has it
     void close();
     bool isOpen() const { return m_open; }
-    QString why() const { return m_why; }
-    QString name() const { return m_name; }
     void fader(int strip, int value);
     void text(int row, int strip, const QString &text);
     bool touched(int strip) const { return strip >= 0 && strip < 9 && m_touched[strip]; }
@@ -97,7 +95,7 @@ private:
     int m_heard[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
     qint64 m_heardAt[9] = {};
     int m_told[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
-    QString m_why, m_name;
+    QString m_name;
 };
 
 }  // namespace bb

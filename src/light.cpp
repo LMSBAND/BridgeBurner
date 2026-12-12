@@ -26,8 +26,8 @@ double Look::bandHue(int band)
 
 bool Look::isMixed() const
 {
-    for (const auto &band : mix) {
-        if (band[0] != 0 || band[1] != 0 || band[2] != 0 || band[3] != 0)
+    for (int band = 0; band < Bands; ++band) {
+        if (bandAsks(band))
             return true;
     }
     return false;
@@ -82,7 +82,19 @@ bool Look::isPlain() const
 {
     return exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0 && warmth == 0 && tint == 0 && vibrance == 0 && saturation == 0
            && vignette == 0 && film == 0 && blacks == 0 && whites == 0 && !isCropped() && quarter == 0 && angle == 0 && heal.empty() && !isMixed()
-           && std::none_of(spotlights.begin(), spotlights.end(), [](const Spotlight &s) { return s.asks(); });
+           && !isLit();
+}
+
+Look Look::placedLike(Look light, bool spotsToo) const
+{
+    std::copy(crop, crop + 4, light.crop);
+    light.quarter = quarter;
+    light.angle = angle;
+    if (spotsToo) {
+        light.heal = heal;
+        light.spotlights = spotlights;
+    }
+    return light;
 }
 
 QJsonObject Look::toJson() const
@@ -112,7 +124,7 @@ QJsonObject Look::toJson() const
     if (isMixed()) {
         QJsonObject bands;
         for (int i = 0; i < Bands; ++i) {
-            if (mix[i][0] != 0 || mix[i][1] != 0 || mix[i][2] != 0 || mix[i][3] != 0)
+            if (bandAsks(i))
                 bands[bandName(i)] = QJsonArray{mix[i][0], mix[i][1], mix[i][2], mix[i][3]};
         }
         j["mix"] = bands;
@@ -173,8 +185,8 @@ Look Look::fromJson(const QJsonObject &j)
     }
     for (const QJsonValue &v : j.value("heal").toArray()) {
         const QJsonArray a = v.toArray();
-        if (a.size() == 3 && l.heal.size() < 500)
-            l.heal.push_back(Spot{qBound(0.0, a[0].toDouble(), 1.0), qBound(0.0, a[1].toDouble(), 1.0), qBound(0.0005, a[2].toDouble(), 0.1)});
+        if (a.size() == 3 && l.heal.size() < MostSpots)
+            l.heal.push_back(Spot{qBound(0.0, a[0].toDouble(), 1.0), qBound(0.0, a[1].toDouble(), 1.0), qBound(SpotMin, a[2].toDouble(), SpotMax)});
     }
     const QJsonArray kept = j.value("crop").toArray();
     if (kept.size() == 4) {
@@ -319,16 +331,7 @@ void toSrgb(Grid rgb[3], const RawFrame &frame)
 
 namespace {
 
-inline float luminance(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
-
-double quantileOf(std::vector<float> &v, double q)
-{
-    if (v.empty())
-        return 0;
-    const size_t at = std::min(v.size() - 1, size_t(q * double(v.size() - 1)));
-    std::nth_element(v.begin(), v.begin() + long(at), v.end());
-    return v[at];
-}
+double quantileOf(std::vector<float> &v, double q) { return nearestQuantile(v, q); }
 
 }  // namespace
 
@@ -346,7 +349,7 @@ double baseGain(const Grid srgb[3], Brightness mode, const QImage &cameras)
         std::vector<float> theirs, ours;
         const auto light = [](int v) {
             const float c = float(v) / 255.0f;
-            return c < 0.081f ? c / 4.5f : std::pow((c + 0.099f) / 1.099f, 1.0f / 0.45f);
+            return curveUndone(c);
         };
         for (int y = 0; y < small.height(); ++y) {
             const uchar *line = small.constScanLine(y);
@@ -396,9 +399,6 @@ Grid density(const Grid &x, int radius, double floor, Grid *keyed)
     return dense;
 }
 
-// A spot healed: of the pieces of the picture near it, the one whose surroundings look most
-// like the spot's own surroundings (a ring round it; how light the two are on the whole is not
-// held against it) is laid over the spot, brought to the ring's own level, with a soft edge.
 // The spotlights: in each face, and in each of its eyes, the light raised or lowered, and the
 // detail drawn out (each place pulled away from the mean of those about it) or, turned down,
 // softened toward it. With a soft edge, so nothing shows where it stops.
@@ -407,9 +407,7 @@ static void spotlightPass(Grid rgb[3], int turn, const std::vector<Look::Spotlig
     const int w = rgb[0].w, h = rgb[0].h;
     const bool onSide = turn == 90 || turn == 270;
     // (from the upright picture to the grid as the sensor has it: a place, and a way across and down)
-    const auto place = [&](double ux, double uy) {
-        return turn == 90 ? QPointF(uy * w, (1 - ux) * h) : turn == 270 ? QPointF((1 - uy) * w, ux * h) : turn == 180 ? QPointF((1 - ux) * w, (1 - uy) * h) : QPointF(ux * w, uy * h);
-    };
+    const auto place = [&](double ux, double uy) { return sensorOf(ux, uy, turn, w, h); };
     const auto way = [&](double dx, double dy) {      // (in dots of the upright picture)
         return turn == 90 ? QPointF(dy, -dx) : turn == 270 ? QPointF(-dy, dx) : turn == 180 ? QPointF(-dx, -dy) : QPointF(dx, dy);
     };
@@ -445,7 +443,7 @@ static void spotlightPass(Grid rgb[3], int turn, const std::vector<Look::Spotlig
             std::vector<float> light(size_t(bw) * bh), across(size_t(bw) * bh), about(size_t(bw) * bh);
             for (int y = 0; y < bh; ++y) {
                 for (int x = 0; x < bw; ++x)
-                    light[size_t(y) * bw + x] = 0.2126f * rgb[0].at(y0 + y, x0 + x) + 0.7152f * rgb[1].at(y0 + y, x0 + x) + 0.0722f * rgb[2].at(y0 + y, x0 + x);
+                    light[size_t(y) * bw + x] = luminance(rgb[0].at(y0 + y, x0 + x), rgb[1].at(y0 + y, x0 + x), rgb[2].at(y0 + y, x0 + x));
             }
             if (r.detail != 0) {
                 for (int y = 0; y < bh; ++y) {
@@ -519,15 +517,17 @@ static void spotlightPass(Grid rgb[3], int turn, const std::vector<Look::Spotlig
     }
 }
 
+// A spot healed: of the pieces of the picture near it, the one whose surroundings look most
+// like the spot's own surroundings (a ring round it; how light the two are on the whole is not
+// held against it) is laid over the spot, brought to the ring's own level, with a soft edge.
 static void healSpots(Grid rgb[3], int turn, const std::vector<Look::Spot> &spots)
 {
     const int w = rgb[0].w, h = rgb[0].h;
     const bool onSide = turn == 90 || turn == 270;
     for (const Look::Spot &spot : spots) {
         // where it is as the sensor has the picture
-        const double gx = turn == 90 ? spot.y * w : turn == 270 ? (1 - spot.y) * w : turn == 180 ? (1 - spot.x) * w : spot.x * w;
-        const double gy = turn == 90 ? (1 - spot.x) * h : turn == 270 ? spot.x * h : turn == 180 ? (1 - spot.y) * h : spot.y * h;
-        const int cx = int(std::lround(gx)), cy = int(std::lround(gy));
+        const QPointF g = sensorOf(spot.x, spot.y, turn, w, h);
+        const int cx = int(std::lround(g.x())), cy = int(std::lround(g.y()));
         const int r = std::max(2, int(std::lround(spot.r * (onSide ? h : w))));
         const int soft = r + std::max(1, r / 4), ring = std::max(soft + 2, int(std::lround(1.9 * r)));
         if (cx - ring < 0 || cy - ring < 0 || cx + ring >= w || cy + ring >= h)
@@ -594,7 +594,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
     // (the spots healed first, in a copy: everything after works on the mended light)
     Grid mended[3];
     const Grid *light3 = srgb;
-    const bool lit = std::any_of(look.spotlights.begin(), look.spotlights.end(), [](const Look::Spotlight &s) { return s.asks(); });
+    const bool lit = look.isLit();
     if (!look.heal.empty() || lit) {
         for (int c = 0; c < 3; ++c)
             mended[c] = srgb[c];
@@ -694,7 +694,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                         if (*each[c] > k)
                             *each[c] = k + (1.0f - k) * (1.0f - std::exp(-(*each[c] - k) / (1.0f - k)));
                     }
-                    light = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    light = luminance(r, g, b);
                 }
                 if (mixed) {
                     const float top = std::max({r, g, b}), bottom = std::min({r, g, b}), spread = top - bottom;
@@ -720,7 +720,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                         const float turn = loud * ((1 - t) * mixBy[below][0] + t * mixBy[above][0]);
                         const float more = loud * ((1 - t) * mixBy[below][1] + t * mixBy[above][1]);
                         const float lift = loud * ((1 - t) * mixBy[below][2] + t * mixBy[above][2]);
-                        const float before = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        const float before = luminance(r, g, b);
                         // the colour apart from its grey: turned about the grey, and made more or less of
                         const float mid = (r + g + b) * (1.0f / 3.0f);
                         float cr = r - mid, cg = g - mid, cb = b - mid;
@@ -736,7 +736,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                         g = std::max(0.0f, mid + by * cg);
                         b = std::max(0.0f, mid + by * cb);
                         // as light as it was (turning a colour must not change how bright it looks), then raised or lowered
-                        const float after = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        const float after = luminance(r, g, b);
                         // ...and its lights and darks pushed apart, or brought together, about middle grey
                         const float apart = loud * ((1 - t) * mixBy[below][3] + t * mixBy[above][3]);
                         const float lifted = before * std::exp2(lift);
@@ -745,7 +745,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                         r *= gain;
                         g *= gain;
                         b *= gain;
-                        light = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                        light = luminance(r, g, b);
                     }
                 }
                 if (sat != 1 || vib != 0) {
@@ -760,7 +760,7 @@ QImage developed(const Grid srgb[3], const RawFrame &frame, double gain, const L
                 // to the screen: clipped, and the curve a screen expects (the one LibRaw uses)
                 const auto shown = [low, span](float v) {
                     v = std::min(std::max(v, 0.0f), 1.0f);
-                    v = v < 0.018f ? 4.5f * v : 1.099f * std::pow(v, 0.45f) - 0.099f;
+                    v = screenCurve(v);
                     v = std::min(std::max((v - low) * span, 0.0f), 1.0f);       // the black and white points, on the screen's own scale
                     return v * 255.0f;
                 };

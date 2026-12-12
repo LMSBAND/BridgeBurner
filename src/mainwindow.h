@@ -3,7 +3,6 @@
 #pragma once
 
 #include "alike.h"
-#include <QJsonValue>
 #include <atomic>
 #include <memory>
 
@@ -24,7 +23,6 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
-class QScrollArea;
 class QStackedWidget;
 
 namespace bb {
@@ -90,6 +88,9 @@ public:
     bool cleaned(int row) const;                // a RAW whose cleaning is kept
     bool keptEdges = true;                      // a kept photo's card edged in green (the Kept tab can turn it off)
     void cleanedNow(const QString &file);       // ...it is now
+private:
+    void changed(const QString &file);          // (its card or cards drawn again)
+public:
 };
 
 class FileGrid : public QListView
@@ -113,6 +114,8 @@ protected:
     void leaveEvent(QEvent *event) override;
 };
 
+QString keysTable();         // the keys, as Settings and Help show them
+
 class DetailPage : public QWidget
 {
     Q_OBJECT
@@ -131,10 +134,10 @@ public:
     // Keep All, Cull All, Cull All but the Best: each can be taken back (Ctrl+Z), the latest first,
     // to what every photo was before it
     bool undoMarks();
-    void alikeAgain();          // the look-alikes looked for again, new photos too; the sets made afresh            // of every set of look-alikes shown, all but the best (what is kept left as it is)
+    void alikeAgain();          // the look-alikes looked for again, new photos too; the sets made afresh
     bool readingAlikes() const { return m_reading; }
     bool readingTaken() const { return m_takenReading; }
-    void setWhen(const QString &when) { m_when = when; show(); }
+    void setWhen(const QString &when) { m_when = when; refill(); }
     void setShuffled(bool on);
     int alikeSetCount() const { return int(m_sets.size()); }
 
@@ -143,8 +146,10 @@ signals:
     void marked();          // photos were culled or kept
 
 private:
-    void show();            // the files the filter lets through, and the numbers
+    void refill();          // the files the filter lets through, and the numbers
     bool passes(const FileInfo &f) const;   // ...by the state and the kind lit
+    void counts();
+    QString readingText() const;
     void showOriginal(const QString &exportPath);   // the photo an export was made from, in the lightbox
     void mark(int row, bool culled);
     void deleteCulled();
@@ -193,9 +198,10 @@ private:
     // The sets are kept in the project ("look_alikes" in its metadata) and stay as they are, tags on
     // the photos in every view, until looked for again (Look Again): new photos are not in them until then.
     bool m_alikeRan = false;
-    struct Marks { QString project, what; QJsonValue culled, kept; };
-    QVector<Marks> m_undo;
-    void rememberMarks(const QString &what);
+    struct Undo { QString project, what; QHash<QString, Project::Mark> was; };     // (only the files it marked)
+    QVector<Undo> m_undo;
+    void rememberMarks(const QString &what, const QStringList &names);
+    void markNames(const QStringList &names, bool culled, const QString &what);
     void readAlikes();
 };
 
@@ -260,6 +266,7 @@ public:
     void showHelp();
     void showNotice();
     void checkForUpdates();
+    bool loupeOn() const { return m_loupe && m_loupe->isVisible(); }
     // A control surface's ways round the window, outside the lightbox:
     QVector<QVector<QPushButton *>> surfaceRows() const;    // the rows of buttons above the photos (or projects), bottom up
     void surfaceMove(int rows, int along);  // up or down a row, or along one (the wheel, rewind and forward)
@@ -289,10 +296,8 @@ private:
     QVector<QPushButton *> m_navRow;
     int m_surfaceRow = 0, m_surfaceAt = -1;
     QPushButton *m_surfaceLit = nullptr;
+    void unlight();             // (the ring taken off the button it is on)
     Loupe *m_loupe = nullptr;
-public:
-    bool loupeOn() const { return m_loupe && m_loupe->isVisible(); }
-private:
 
     QPushButton *m_navProjects, *m_navImport;
     QDialog *m_settingsDialog = nullptr;

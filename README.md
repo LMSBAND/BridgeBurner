@@ -6,71 +6,30 @@ A fast, keyboard-driven photo culling and organization tool. Built for photograp
 
 ## Features
 
-- **Fast Lightbox View** - Navigate photos with arrow keys, cull with X, keep with K
-- **RAW+JPEG Pairing** - Automatically pairs RAW files with their JPEG previews
-- **Date-Based Import** - Preview photos by date and select which dates to import
-- **GoPro Conversion** - Auto-detects GoPro files and converts to editing-friendly formats (DNxHD, ProRes, etc.)
-- **Open in GIMP** - Press G to open RAW files in GIMP (converts to TIFF via darktable)
-- **Open in darktable** - Press D to open the current photo in darktable
-- **darktable Edits Show Up** - Photos edited in darktable display their edited version (DT badge), re-rendered whenever you change the edit
-- **Quick JPG** - Press J to export a full-res JPEG (with darktable edits) to the project's Exports folder; browse them in the Exports tab
-- **Project Organization** - Organizes files into RAW/JPEG/Video/Other folders
-- **Project Notes** - Add notes to projects for future reference
+- **Fast lightbox** - arrow keys through the photos, X to cull, K to keep
+- **Look-Alikes** - photos that are basically the same put in sets, the sharpest and least noisy of each marked BEST; Cull All but the Best culls the rest
+- **Filters taken together** - Unassigned / Kept / Culled, Images / RAW / Video, Look-Alikes and the day or hour taken; Shuffle; search by name
+- **Cleaning** - noise taken off a RAW file and its blur undone, in the background while you look
+- **Adjusting** - light, colour, an eight-band mixer, faces and eyes (Spotlights), crop and level, revive (spot healing), side by side, profiles; on JPEGs too
+- **Quick JPG** - J writes the photo as it now is, full size, to the project's Exports folder
+- **RAW+JPEG pairing**, **date-based import**, **GoPro conversion** (DNxHD, ProRes)
+- **GIMP and darktable** - G opens a photo in GIMP (a RAW file as a TIFF), D in darktable; photos edited in darktable show their edit
+- **Control surfaces** - any Mackie Control surface: its faders are the sliders, its wheel and buttons go round the window
+- **Projects** - RAW / JPEG / Video / Other folders, notes, undo of bulk marks
 
-## Requirements
+## Downloads
 
-- Python 3.10+
-- FFmpeg (for video conversion)
-- GIMP 3 (optional, for "Open in GIMP")
-- darktable (optional, for RAW conversion, darktable edits, Quick JPG, "Open in darktable")
+Windows, Linux (AppImage and .tar.gz) and macOS (Apple silicon and Intel) are on the
+[releases page](https://github.com/LMSBAND/BridgeBurner/releases/latest). Settings > Check for Updates fetches newer
+ones from inside it.
 
-GIMP and darktable are found automatically: standard install paths on Windows; native packages or Flatpak (`org.gimp.GIMP`, `org.darktable.Darktable`) on Linux.
+Optional helpers, found where they are installed (native packages or Flatpak on Linux):
 
-## Installation
+- **FFmpeg** - video stills and GoPro conversion
+- **darktable** - "Open in darktable", showing darktable edits, RAW files for GIMP
+- **GIMP 3** - "Open in GIMP"
 
-### Windows
-
-1. Clone the repo:
-   ```
-   git clone https://github.com/bleavelle/BridgeBurner.git
-   cd BridgeBurner
-   ```
-
-2. Run setup:
-   ```
-   setup.bat
-   ```
-
-3. Run the app:
-   ```
-   run.bat
-   ```
-
-4. (Optional) Build standalone exe:
-   ```
-   build_exe.bat
-   ```
-
-### Linux
-
-```bash
-git clone https://github.com/bleavelle/BridgeBurner.git
-cd BridgeBurner
-./setup.sh
-```
-
-Setup creates the virtualenv, installs dependencies, checks for ffmpeg/darktable/GIMP, and adds **BridgeBurner** to your app menu (use `./setup.sh --no-desktop` to skip that).
-
-- Launch from the app menu, or run `bridgeburner` - starts the server in the background and opens an app window
-- Or run `./run.sh` to run the server in a terminal and open your browser
-
-### Native app (version 3)
-
-Bridge Burner 3 is a C++/Qt rewrite of the same app: one program, no Python, no browser. It opens the same projects.
-Downloads for Windows and Linux are on the [releases page](https://github.com/LMSBAND/BridgeBurner/releases/latest);
-Settings > Check for Updates fetches newer ones from inside it.
-
-To build it yourself:
+## Building
 
 ```bash
 cmake -S . -B build && cmake --build build -j     # needs Qt 5.14+ (qtbase5-dev) and CMake
@@ -78,105 +37,35 @@ build/bridgeburner
 ```
 
 Without the Qt headers, `packaging/local.sh` builds it in Docker and puts it in `~/.local/bin` as `bridgeburner-qt`;
-`packaging/local.sh test` runs its tests. RAW files are shown by the JPEG the camera put inside them, so no RAW
-library is needed; darktable, GIMP and ffmpeg are used as before. The Python version below still works.
+`packaging/local.sh test` runs the tests. LibRaw is built in (third_party/libraw).
 
-### macOS
+## Keyboard Shortcuts
 
-```bash
-git clone https://github.com/bleavelle/BridgeBurner.git
-cd BridgeBurner
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python backend/main.py
-```
-
-Then open http://localhost:8000 in your browser. (Untested - GIMP/darktable integration isn't wired up for macOS yet.)
-
-## Keyboard Shortcuts (Lightbox)
+Help in the app has the whole table. The ones used most:
 
 | Key | Action |
 |-----|--------|
-| Left/Right Arrow | Previous/Next photo |
-| X | Cull (mark for deletion) |
-| K | Keep (unmark) |
-| Space | Toggle cull |
-| G | Open in GIMP |
-| D | Open in darktable |
-| J | Quick JPG export |
-| Escape | Exit lightbox |
+| Left / Right | Previous / next photo |
+| X / K / Space | Cull, keep, cull or not |
+| A | Adjust |
+| C | Clean a RAW file |
+| B | Before (Shift+B: as the camera had it) |
+| J | Quick JPG |
+| G / D | Open in GIMP / darktable |
+| Z | Magnifying glass |
+| Esc | Close the lightbox |
 
 ## Project Structure
 
 ```
 BridgeBurner/
-├── backend/           # FastAPI Python backend
-│   ├── main.py        # Entry point
-│   ├── config.py      # Configuration
-│   ├── routers/       # API endpoints
-│   ├── services/      # Thumbnails, darktable renders, app lookup, video conversion
-│   └── tests/         # Unit tests
-├── frontend/          # Vanilla HTML/CSS/JS frontend
-│   ├── index.html
-│   ├── css/
-│   └── js/
-├── ffmpeg/            # Bundled FFmpeg (Windows)
-├── setup.sh / run.sh  # Linux setup + launcher
-└── setup.bat / run.bat # Windows setup + launcher
+├── src/            # the program (Qt 5, C++17)
+├── tests/          # its tests
+├── tools/          # the cleaner and the look-alike engine, stage by stage, on real photos
+├── data/           # icons, the face finder's weights, resources
+├── packaging/      # Linux, Windows and macOS builds, and releases
+└── third_party/    # LibRaw
 ```
-
-## Contributing
-
-This project was built quickly and there's lots of room for improvement. If you're handy with code and want to help out, here's what still needs work:
-
-### TODO List
-
-**Cross-Platform Support**
-- [x] Linux support for GIMP/darktable paths (native + Flatpak)
-- [ ] macOS support and testing
-
-**Features**
-- [ ] Batch export selected photos (single-photo Quick JPG exists)
-- [ ] Star ratings (1-5) in addition to keep/cull
-- [ ] Color labels
-- [ ] Search/filter by filename, date, rating
-- [ ] Slideshow mode
-- [ ] Compare mode (view 2 photos side by side)
-- [ ] Histogram display
-- [ ] EXIF metadata panel
-- [ ] Zoom/pan in lightbox
-- [ ] Undo/redo for cull actions
-
-**Technical Improvements**
-- [ ] Better error handling throughout
-- [ ] Loading indicators for slow operations
-- [ ] Thumbnail caching for faster browsing
-- [ ] WebSocket for real-time progress updates (instead of polling)
-- [ ] Database backend option (currently uses JSON files)
-- [ ] More unit tests
-- [ ] CI/CD pipeline
-
-**UI/UX**
-- [ ] Dark/light theme toggle
-- [ ] Customizable keyboard shortcuts
-- [ ] Touch/mobile support
-- [ ] Accessibility improvements
-- [ ] Drag and drop import
-
-**Video**
-- [ ] Video playback in lightbox
-- [ ] Video trimming
-- [ ] Batch video conversion outside of import
-
-### How to Contribute
-
-1. Fork the repo
-2. Create a branch for your feature
-3. Make your changes
-4. Run tests: `cd backend && pytest tests/`
-5. Submit a PR
-
-No contribution is too small - even fixing typos in this AI-generated README helps!
 
 ## License
 

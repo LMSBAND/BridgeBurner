@@ -15,16 +15,6 @@ inline int mirroredTwice(int i, int n)
         i = i < 0 ? -i - 1 : 2 * n - 1 - i;
     return i;
 }
-// ...or once: (d c b | a b c d | c b a).
-inline int mirroredOnce(int i, int n)
-{
-    if (n == 1)
-        return 0;
-    while (i < 0 || i >= n)
-        i = i < 0 ? -i : 2 * (n - 1) - i;
-    return i;
-}
-
 // The scales, finest first: each is what one Gaussian blur keeps and the next, wider, does not.
 const double kLadder[] = {0.6, 0.85, 1.2, 1.7, 2.4, 3.4, 4.8, 6.8};
 const int kRungs = int(sizeof kLadder / sizeof kLadder[0]);
@@ -35,16 +25,6 @@ Grid less(const Grid &a, const Grid &b)
     shareOut(a.h, [&](int from, int to) {
         for (size_t i = size_t(from) * a.w, end = size_t(to) * a.w; i < end; ++i)
             out.v[i] = a.v[i] - b.v[i];
-    });
-    return out;
-}
-
-Grid squared(const Grid &a)
-{
-    Grid out(a.w, a.h);
-    shareOut(a.h, [&](int from, int to) {
-        for (size_t i = size_t(from) * a.w, end = size_t(to) * a.w; i < end; ++i)
-            out.v[i] = a.v[i] * a.v[i];
     });
     return out;
 }
@@ -249,10 +229,7 @@ Grid turned(const Grid &x)
 double quantile(std::vector<float> v, double q)        // (as numpy's: between the two readings either side)
 {
     std::sort(v.begin(), v.end());
-    const double at = q * double(v.size() - 1);
-    const size_t lo = size_t(at);
-    const size_t hi = std::min(lo + 1, v.size() - 1);
-    return v[lo] + (at - double(lo)) * (double(v[hi]) - v[lo]);
+    return quantileOfSorted(v, q);
 }
 
 }  // namespace

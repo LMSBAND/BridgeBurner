@@ -306,7 +306,7 @@ int main(int argc, char **argv)
     if (QString::fromLocal8Bit(argv[1]) == "--facts" && argc > 2) {
         for (int i = 2; i < argc; ++i) {
             const QString file = QString::fromLocal8Bit(argv[i]);
-            std::printf("%s\n", qPrintable(factsLine(isRawExt(extOf(file)) ? rawFacts(file) : jpegFacts(file), QFileInfo(file).size())));
+            std::printf("%s\n", qPrintable(factsLine(photoFacts(file), QFileInfo(file).size())));
         }
         return 0;
     }

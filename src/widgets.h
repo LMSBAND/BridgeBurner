@@ -25,8 +25,7 @@ class QComboBox;
 namespace bb {
 
 namespace colour {
-extern const char *const teal, *const cyan, *const magenta, *const yellow, *const lime, *const silver, *const gray, *const black, *const white;
-extern const char *const bg, *const bgSecondary, *const card, *const danger;
+extern const char *const lime, *const silver, *const gray, *const black, *const white, *const danger;
 }
 // The colours of the window. The first scheme is Bridge Burner's own, which
 // the LMS programs share; the others are for whoever would rather look at
@@ -44,6 +43,7 @@ struct Scheme {
     QString button;     // buttons, and the quiet text (black is written on it)
     QString well;       // where something is typed
     QString ink;        // ...and what is typed there
+    QString loud() const { return qGray(QColor(hot).rgb()) < 120 ? accent : hot; }     // (what stands out on the ground: hot, unless it is too dark to)
 };
 const QVector<Scheme> &schemes();
 const Scheme &scheme();                     // the one in force

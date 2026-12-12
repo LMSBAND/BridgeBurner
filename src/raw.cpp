@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 
 namespace bb {
@@ -215,41 +216,40 @@ QImage RawFile::picture(const Grid *mosaic)
     return image;
 }
 
-float rawIso(const QString &path)
+// A RAW file opened in LibRaw (what it says of itself, not its picture): `read` is given it, if it opens.
+static void withOpened(const QString &path, const std::function<void(LibRaw &)> &read)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return 0;
+        return;
     const qint64 size = file.size();
     uchar *bytes = size > 0 ? file.map(0, size) : nullptr;
     if (!bytes)
-        return 0;
-    float iso = 0;
+        return;
     {
         std::unique_ptr<LibRaw> raw(new LibRaw);        // (it is a large thing: not for a thread's stack)
         if (raw->open_buffer(bytes, size_t(size)) == LIBRAW_SUCCESS)
-            iso = raw->imgdata.other.iso_speed;
+            read(*raw);
     }
     file.unmap(bytes);
+}
+
+float rawIso(const QString &path)
+{
+    float iso = 0;
+    withOpened(path, [&iso](LibRaw &raw) { iso = raw.imgdata.other.iso_speed; });
     return iso;
 }
 
 PhotoFacts rawFacts(const QString &path)
 {
     PhotoFacts facts;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return facts;
-    const qint64 size = file.size();
-    uchar *bytes = size > 0 ? file.map(0, size) : nullptr;
-    if (!bytes)
-        return facts;
-    {
-        std::unique_ptr<LibRaw> raw(new LibRaw);
-        if (raw->open_buffer(bytes, size_t(size)) == LIBRAW_SUCCESS) {
+    withOpened(path, [&facts](LibRaw &opened) {
+        LibRaw *raw = &opened;
+        {
             const auto &d = raw->imgdata;
             const QString make = QString::fromLatin1(d.idata.make).trimmed(), model = QString::fromLatin1(d.idata.model).trimmed();
-            facts.camera = make.isEmpty() || model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) ? model : make + " " + model;
+            facts.camera = cameraName(make, model);
             facts.lens = QString::fromLatin1(d.lens.Lens).trimmed();
             if (facts.lens.isEmpty())
                 facts.lens = QString::fromLatin1(d.lens.makernotes.Lens).trimmed();
@@ -265,8 +265,7 @@ PhotoFacts rawFacts(const QString &path)
                 facts.height = d.sizes.iheight;
             }
         }
-    }
-    file.unmap(bytes);
+    });
     return facts;
 }
 

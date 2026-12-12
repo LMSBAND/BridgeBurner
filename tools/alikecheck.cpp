@@ -5,19 +5,16 @@
 // each set (best first) in <out>.
 #include "alike.h"
 #include "config.h"
+#include "grid.h"
 #include "images.h"
 #include "raw.h"
 
-#include <QCoreApplication>
 #include <QDir>
-#include <QFile>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
-#include <thread>
 #include <random>
 #include <QSet>
 
@@ -33,26 +30,22 @@ int main(int argc, char **argv)
     const QString folder = argv[1], out = argv[2];
     const int most = argc > 3 ? atoi(argv[3]) : 300;
     QDir().mkpath(out);
-    QStringList names = QDir(folder).entryList({"*.jpg", "*.JPG", "*.jpeg", "*.arw", "*.ARW", "*.cr2", "*.CR2", "*.nef", "*.dng"}, QDir::Files, QDir::Name);
+    QStringList names;
+    for (const QString &name : QDir(folder).entryList(QDir::Files, QDir::Name))
+        if (isRawExt(extOf(name)) || isImageExt(extOf(name)))
+            names << name;
     names = names.mid(0, most);
     const int n = names.size();
     QVector<AlikeReading> r(n);
     QVector<QImage> small(n);
-    std::atomic<int> next{0};
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t) {
-        pool.emplace_back([&] {
-            for (int i; (i = next++) < n;) {
-                const QString path = folder + "/" + names[i];
-                const QImage picture = loadImage(path, 1200);
-                const PhotoFacts facts = isRawExt(extOf(path)) ? rawFacts(path) : jpegFacts(path);
-                r[i] = readAlike(picture, names[i], facts.taken);
-                small[i] = picture.scaled(240, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-        });
-    }
-    for (auto &t : pool)
-        t.join();
+    shareOut(n, [&](int from, int to) {
+        for (int i = from; i < to; ++i) {
+            const QString path = folder + "/" + names[i];
+            const QImage picture = loadImage(path, 1200);
+            r[i] = readAlike(picture, names[i], photoFacts(path).taken);
+            small[i] = picture.scaled(240, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+    });
 
     auto show = [](const char *what, QVector<float> v) {
         std::sort(v.begin(), v.end());
@@ -119,7 +112,6 @@ int main(int argc, char **argv)
         for (int i = 0; i < n; ++i)
             if (!inSet.contains(i) && r[i].ok)
                 alone << i;
-        QRandomGenerator pick(11);
         std::shuffle(alone.begin(), alone.end(), std::mt19937(5));
         alone = alone.mid(0, 24);
         QImage sheet(2 * 250, alone.size() * 190, QImage::Format_RGB32);

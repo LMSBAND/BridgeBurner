@@ -10,7 +10,6 @@
 #include <QPainter>
 
 #include "apps.h"
-#include "images.h"
 
 #include <QDir>
 #include <QFile>
@@ -71,7 +70,7 @@ QString when(const QString &path)
 
 QJsonObject loadMetadata(const QString &projectPath)
 {
-    QFile f(projectPath + "/.metadata.json");
+    QFile f(projectPath + "/" + kMetadataFile);
     if (f.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
         if (doc.isObject())
@@ -86,7 +85,7 @@ QJsonObject loadMetadata(const QString &projectPath)
 
 bool saveMetadata(const QString &projectPath, const QJsonObject &metadata)
 {
-    QSaveFile f(projectPath + "/.metadata.json");
+    QSaveFile f(projectPath + "/" + kMetadataFile);
     if (!f.open(QIODevice::WriteOnly))
         return false;
     f.write(QJsonDocument(metadata).toJson(QJsonDocument::Indented));
@@ -180,7 +179,7 @@ bool Project::load()
 
     // What GIMP has of each file: its own project (.xcf) and the TIFF made for it.
     QSet<QString> xcf, tif;
-    for (const QString &name : QDir(m_path + "/.gimp_temp").entryList(QDir::Files)) {
+    for (const QString &name : QDir(m_path + "/" + kGimpDir).entryList(QDir::Files)) {
         const QString base = stemOf(name).toLower(), ext = extOf(name);
         if (ext == ".xcf")
             xcf.insert(base);
@@ -225,46 +224,36 @@ int Project::keptCount() const
     return int(std::count_if(files.begin(), files.end(), [](const FileInfo &f) { return f.kept; }));
 }
 
-// A file is culled, kept, or neither: marking it one takes it off the other.
-static bool mark(Project *p, const QString &filename, bool culled)
+bool Project::editMetadata(const std::function<void(QJsonObject &)> &change)
 {
-    QJsonObject metadata = loadMetadata(p->path());     // (as it is on disk now: notes may have been saved since)
-    QSet<QString> culledNames = namesIn(metadata, "culled_files"), keptNames = namesIn(metadata, "kept_files");
-    (culled ? culledNames : keptNames).insert(filename);
-    (culled ? keptNames : culledNames).remove(filename);
-    metadata["culled_files"] = sortedArray(culledNames);
-    metadata["kept_files"] = sortedArray(keptNames);
-    if (!saveMetadata(p->path(), metadata))
+    QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now: notes may have been saved since)
+    change(fresh);
+    if (!saveMetadata(m_path, fresh))
         return false;
-    p->metadata = metadata;
-    for (FileInfo &f : p->files) {
-        if (f.filename == filename) {
-            f.culled = culled;
-            f.kept = !culled;
-        }
-    }
+    metadata = fresh;
     return true;
 }
 
+// A file is culled, kept, or neither: marking it one takes it off the other.
 bool Project::cull(const QString &filename)
 {
-    return mark(this, filename, true);
+    return markAll({filename}, true);
 }
 
 bool Project::markAll(const QStringList &filenames, bool culled)
 {
-    QJsonObject fresh = loadMetadata(m_path);       // (as it is on disk now)
-    QSet<QString> culledNames = namesIn(fresh, "culled_files"), keptNames = namesIn(fresh, "kept_files");
     const QSet<QString> these(filenames.begin(), filenames.end());
-    for (const QString &name : these) {
-        (culled ? culledNames : keptNames).insert(name);
-        (culled ? keptNames : culledNames).remove(name);
-    }
-    fresh["culled_files"] = sortedArray(culledNames);
-    fresh["kept_files"] = sortedArray(keptNames);
-    if (!saveMetadata(m_path, fresh))
+    const bool written = editMetadata([&](QJsonObject &fresh) {
+        QSet<QString> culledNames = namesIn(fresh, "culled_files"), keptNames = namesIn(fresh, "kept_files");
+        for (const QString &name : these) {
+            (culled ? culledNames : keptNames).insert(name);
+            (culled ? keptNames : culledNames).remove(name);
+        }
+        fresh["culled_files"] = sortedArray(culledNames);
+        fresh["kept_files"] = sortedArray(keptNames);
+    });
+    if (!written)
         return false;
-    metadata = fresh;
     for (FileInfo &f : files) {
         if (these.contains(f.filename)) {
             f.culled = culled;
@@ -276,17 +265,54 @@ bool Project::markAll(const QStringList &filenames, bool culled)
 
 bool Project::keep(const QString &filename)
 {
-    return mark(this, filename, false);
+    return markAll({filename}, false);
+}
+
+QHash<QString, Project::Mark> Project::marksOf(const QStringList &filenames) const
+{
+    const QJsonObject now = loadMetadata(m_path);
+    const QSet<QString> culled = namesIn(now, "culled_files"), kept = namesIn(now, "kept_files");
+    QHash<QString, Mark> out;
+    for (const QString &name : filenames)
+        out.insert(name, culled.contains(name) ? Mark::Culled : kept.contains(name) ? Mark::Kept : Mark::None);
+    return out;
+}
+
+bool Project::setMarksOf(const QHash<QString, Mark> &marks)
+{
+    const bool written = editMetadata([&](QJsonObject &fresh) {
+        QSet<QString> culled = namesIn(fresh, "culled_files"), kept = namesIn(fresh, "kept_files");
+        for (auto it = marks.cbegin(); it != marks.cend(); ++it) {
+            culled.remove(it.key());
+            kept.remove(it.key());
+            if (it.value() == Mark::Culled)
+                culled.insert(it.key());
+            else if (it.value() == Mark::Kept)
+                kept.insert(it.key());
+        }
+        fresh["culled_files"] = sortedArray(culled);
+        fresh["kept_files"] = sortedArray(kept);
+    });
+    if (!written)
+        return false;
+    for (FileInfo &f : files) {
+        const auto it = marks.constFind(f.filename);
+        if (it != marks.constEnd()) {
+            f.culled = *it == Mark::Culled;
+            f.kept = *it == Mark::Kept;
+        }
+    }
+    return true;
+}
+
+bool Project::setLookAlikes(const QJsonObject &lookAlikes)
+{
+    return editMetadata([&](QJsonObject &fresh) { fresh["look_alikes"] = lookAlikes; });
 }
 
 bool Project::setNotes(const QString &notes)
 {
-    QJsonObject fresh = loadMetadata(m_path);
-    fresh["notes"] = notes;
-    if (!saveMetadata(m_path, fresh))
-        return false;
-    metadata = fresh;
-    return true;
+    return editMetadata([&](QJsonObject &fresh) { fresh["notes"] = notes; });
 }
 
 Project::Deleted Project::deleteCulled()
@@ -322,7 +348,7 @@ QVector<Project::GimpChoice> Project::gimpChoices(const QString &filepath) const
     QVector<GimpChoice> choices;
     if (!isRawExt(extOf(filepath)))
         return choices;
-    const QString base = m_path + "/.gimp_temp/" + stemOf(filepath);
+    const QString base = m_path + "/" + kGimpDir + "/" + stemOf(filepath);
     const QString xcf = base + ".xcf", tif = base + ".tif";
     const bool hasXcf = QFileInfo::exists(xcf), hasTif = QFileInfo::exists(tif);
     if (hasXcf)
@@ -343,7 +369,7 @@ QString Project::tiffForGimp(const QString &raw, bool rebuild, QString *error) c
             *error = why;
         return QString();
     };
-    const QString dir = m_path + "/.gimp_temp", base = stemOf(raw);
+    const QString dir = m_path + "/" + kGimpDir, base = stemOf(raw);
     const QString out = dir + "/" + base + ".tif";      // (darktable writes .tif, not .tiff)
     QDir().mkpath(dir);
     if (QFileInfo::exists(out)) {
@@ -352,14 +378,9 @@ QString Project::tiffForGimp(const QString &raw, bool rebuild, QString *error) c
         if (!QFile::remove(out))
             return fail(QStringLiteral("Failed to delete old TIF"));
     }
-    const QStringList cli = findDarktableCli();
-    if (cli.isEmpty())
+    if (findDarktableCli().isEmpty())
         return fail(QStringLiteral("darktable not installed - needed for RAW files"));
-    // Without its own presets darktable-cli leaves darktable's database alone: it then runs beside an open
-    // darktable, and cannot be stopped by (or leave behind) that database's lock.
-    QStringList cmd = cli;
-    cmd << raw << out << "--hq" << "true" << "--apply-custom-presets" << "false";
-    const Ran ran = runProgram(cmd, 120000);
+    const Ran ran = darktableCli(raw, out, {"--hq", "true"}, 120000);
     if (!ran.ok)
         return fail(QStringLiteral("darktable-cli failed: %1").arg(ran.err.left(200)));
     if (QFileInfo::exists(out))
@@ -383,14 +404,14 @@ QString Project::quickJpgPath(const QString &filepath, bool another) const
     }
 }
 
-QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held, const QString &as, const Glass *held2) const
+QString Project::quickJpg(const QString &filepath, QString *error, const CleanedLight *held, const QString &as, const Glass *heldGlass) const
 {
-    const Glass glass = held2 ? *held2 : Glass();
+    const Glass glass = heldGlass ? *heldGlass : Glass();
     const QString out = as.isEmpty() ? quickJpgPath(filepath) : as, stem = out.left(out.size() - 4);
-    if (!isRawExt(extOf(filepath)) && look(filepath).isPlain() && glass.wide <= 0)
+    const Look how = look(filepath);
+    if (!isRawExt(extOf(filepath)) && how.isPlain() && glass.wide <= 0)
         return exportFullJpeg(filepath, out, error) ? out : QString();       // (nothing done to it here: as it is)
 
-    const Look how = look(filepath);
     CleanedLight read;
     const CleanedLight *light = held && !held->isNull() ? held : nullptr;
     if (!light) {
@@ -429,7 +450,7 @@ QString Project::quickJpg(const QString &filepath, QString *error, const Cleaned
         p.setBrush(Qt::NoBrush);
         p.drawEllipse(where);
     }
-    bool ok = saveJpeg(picture, out, 95);
+    bool ok = saveJpeg(picture, out, ExportQuality);
     if (ok && cleanSideBySide()) {
         // the original on the left, a thin gap, the picture as it now is on the right
         const QImage original = originalPicture(filepath, light->gain);
@@ -441,7 +462,7 @@ QString Project::quickJpg(const QString &filepath, QString *error, const Cleaned
             p.drawImage(0, 0, original);
             p.drawImage(original.width() + gap, 0, picture);
             p.end();
-            ok = saveJpeg(both, stem + "_sidebyside.jpg", 95);
+            ok = saveJpeg(both, stem + "_sidebyside.jpg", ExportQuality);
         }
     }
     if (!ok) {
@@ -469,7 +490,7 @@ QString Project::originalOf(const QString &exportPath) const
     for (const QString &each : stems) {
         QString found;
         for (const FileInfo &f : files) {
-            if (f.isExport || stemOf(QFileInfo(f.filepath).fileName()).compare(each, Qt::CaseInsensitive) != 0)
+            if (f.isExport || stemOf(f.filename).compare(each, Qt::CaseInsensitive) != 0)
                 continue;
             if (f.type == FileType::Raw)
                 return f.filepath;
