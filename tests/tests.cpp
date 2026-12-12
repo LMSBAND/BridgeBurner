@@ -2421,6 +2421,22 @@ static void test_adjust()
         wait(800);
         CHECK(Project(path).look(file).heal.empty());
     }
+    // the panel detached: a window of its own, the photo given the room; its keys still the lightbox's; docked again when that window closes
+    {
+        CHECK(!box.panelDetached());
+        const QRect before = box.findChild<QWidget *>("adjust")->geometry();
+        Q_UNUSED(before);
+        box.findChild<QPushButton *>("detach")->click();
+        CHECK(box.panelDetached());
+        QWidget *own = box.findChild<QWidget *>("adjustWindow");
+        CHECK(own && own->isWindow() && own->isVisible() && panel->isVisible());
+        QKeyEvent t(QEvent::KeyPress, Qt::Key_T, Qt::NoModifier);
+        QApplication::sendEvent(own, &t);           // (T, pressed with it in front: the lightbox's thirds)
+        own->close();
+        wait(200);
+        CHECK(!box.panelDetached() && panel->isVisible() && panel->parentWidget() == &box);
+        QSettings().setValue("panel_detached", false);
+    }
     // a profile: the light and colour saved under a name, and put on a photo (its crop its own)
     {
         auto *contrast = box.findChild<QSlider *>("slider1");

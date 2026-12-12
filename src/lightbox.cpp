@@ -311,6 +311,8 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     outer->addWidget(scroller);
     m_panelInner = new QWidget;
     m_panelInner->setObjectName("adjustInner");
+    // (as wide as the panel lets it be, never wider: its sliders give way, its rows do not run off the edge)
+    m_panelInner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     scroller->setWidget(m_panelInner);
     auto *column = new QVBoxLayout(m_panelInner);
     column->setContentsMargins(12, 10, 12, 12);
@@ -321,6 +323,18 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     QStyle *plain = QStyleFactory::create("Fusion");
     if (plain)
         plain->setParent(this);
+    {
+        auto *top = new QHBoxLayout;
+        top->addStretch();
+        m_detach = button(tr("Detach"));
+        m_detach->setObjectName("detach");
+        m_detach->setFocusPolicy(Qt::NoFocus);
+        m_detach->setStyleSheet("QPushButton { padding: 1px 8px; min-width: 0; font-size: 11px; }");
+        m_detach->setToolTip(tr("This panel in a window of its own, to put anywhere (another screen too). Again, or close that window, to put it back."));
+        top->addWidget(m_detach);
+        column->addLayout(top);
+        connect(m_detach, &QPushButton::clicked, this, [this] { detach(!m_panelWindow); });
+    }
     m_histogram = new Histogram;
     column->addWidget(m_histogram);
     // Each section folds away under its heading (a click on it), and is kept so: the panel has
@@ -589,6 +603,10 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
     m_cleanNote->setStyleSheet("color: #A0A0A0; font-size: 11px;");
     column->addWidget(m_cleanNote);
     connect(reset, &QPushButton::clicked, this, [this] { slidersTo(Look()); lookChanged(); });
+    if (QSettings().value("panel_detached", false).toBool()) {
+        detach(true);
+        showPanel(false);
+    }
     colour();
     for (QSlider *slider : findChildren<QSlider *>())
         slider->installEventFilter(this);
@@ -651,6 +669,8 @@ void Lightbox::shut()
     noteLooked();
     keepLook();
     surfaceOn(false);
+    if (m_panelWindow)
+        m_panelWindow->hide();      // (a window of its own: it does not go with the lightbox by itself)
     hide();
     m_had.clear();
     m_factsOf.clear();
@@ -728,7 +748,7 @@ void Lightbox::showCurrent()
     const bool raw = f.type == FileType::Raw && !f.isExport;
     const bool adjustable = (raw || f.type == FileType::Image) && !f.isExport;     // (a JPEG too: the sliders, not the cleaning)
     m_adjust->setVisible(adjustable);
-    m_panel->setVisible(adjustable && m_adjust->isChecked());
+    showPanel(adjustable && m_adjust->isChecked());
     m_cleanButton->setVisible(raw);
     m_play->setVisible(video);
     m_magnify->setVisible(photo && !video);
@@ -930,7 +950,7 @@ void Lightbox::adjust(bool on)
     const FileInfo &f = m_files[m_index];
     const bool adjustable = (f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport;
     m_adjust->setChecked(on && adjustable);
-    m_panel->setVisible(on && adjustable);
+    showPanel(on && adjustable);
     if (m_panel->isVisible())
         profilesFill();         // (saved meanwhile, perhaps, on another photo)
     surfaceOn(m_panel->isVisible());
@@ -1378,8 +1398,65 @@ void Lightbox::turnBy(int quarters)
     lookChanged();
 }
 
+void Lightbox::showPanel(bool on)
+{
+    if (m_panelWindow)
+        m_panelWindow->setVisible(on && isVisible());
+    m_panel->setVisible(on);
+}
+
+void Lightbox::detach(bool out)
+{
+    if (out == (m_panelWindow != nullptr))
+        return;
+    const bool shown = m_panel->isVisible() || (m_panelWindow && m_adjust->isChecked());
+    QSettings settings;
+    if (out) {
+        m_panelWindow = new QWidget(this, Qt::Window);
+        m_panelWindow->setObjectName("adjustWindow");
+        m_panelWindow->setWindowTitle(tr("Adjust - Bridge Burner"));
+        auto *layout = new QVBoxLayout(m_panelWindow);
+        layout->setContentsMargins(0, 0, 0, 0);
+        m_panel->setParent(m_panelWindow);
+        layout->addWidget(m_panel);
+        m_panelWindow->installEventFilter(this);
+        if (!m_panelWindow->restoreGeometry(settings.value("panel_window").toByteArray())) {
+            m_panelWindow->resize(kPanelWidth + 30, qMin(900, height()));
+            m_panelWindow->move(mapToGlobal(QPoint(width() - kPanelWidth - 60, 40)));
+        }
+        m_detach->setText(tr("Dock"));
+    } else {
+        settings.setValue("panel_window", m_panelWindow->saveGeometry());
+        m_panel->setParent(this);
+        m_panelWindow->removeEventFilter(this);
+        m_panelWindow->deleteLater();
+        m_panelWindow = nullptr;
+        m_detach->setText(tr("Detach"));
+    }
+    settings.setValue("panel_detached", out);
+    showPanel(shown);
+    m_panel->raise();
+    arrange();
+    m_fittedOf.clear();
+    m_fittedBeforeOf.clear();
+    update();
+}
+
 bool Lightbox::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_panelWindow && watched == m_panelWindow) {
+        if (event->type() == QEvent::Close) {
+            event->ignore();
+            QTimer::singleShot(0, this, [this] { detach(false); });     // (its window closed: the panel back in the lightbox)
+            return true;
+        }
+        if (event->type() == QEvent::KeyPress) {
+            keyPressEvent(static_cast<QKeyEvent *>(event));       // (its keys are the lightbox's: B, Z, Ctrl+Z...)
+            return true;
+        }
+        if (event->type() == QEvent::Move || event->type() == QEvent::Resize)
+            QSettings().setValue("panel_window", m_panelWindow->saveGeometry());
+    }
     if (event->type() == QEvent::MouseButtonDblClick) {
         if (auto *slider = qobject_cast<QSlider *>(watched)) {
             slider->setValue(0);        // a double click on a slider: back to nought
@@ -2448,7 +2525,8 @@ QRect Lightbox::fullPictureArea() const
     // (while adjusting, the guide down the left and the sliders down the right take their room)
     // (in a window too narrow for the guide, the side-by-side box sits over the corner instead: the photo keeps its room)
     const int left = m_panel->isVisible() && m_guide->isVisible() ? 70 + 240 + 12 : 70;
-    return QRect(left, 16, width() - left - 70 - (m_panel->isVisible() ? kPanelWidth + 12 : 0), qMax(50, m_name->y() - 28));
+    const bool docked = m_panel->isVisible() && !m_panelWindow;
+    return QRect(left, 16, width() - left - 70 - (docked ? kPanelWidth + 30 : 0), qMax(50, m_name->y() - 28));
 }
 
 void Lightbox::arrange()
@@ -2477,7 +2555,12 @@ void Lightbox::arrange()
     const int tall = qMax(100, infoY - 80);
     if (m_panelInner->sizeHint().height() > tall)
         m_histogram->setVisible(false);
-    m_panel->setGeometry(w - 70 - kPanelWidth, 64, kPanelWidth, qMin(m_panelInner->sizeHint().height() + 2, tall));
+    if (!m_panelWindow) {
+        // (when it has to scroll, its scroll bar is given room of its own: it took it from the rows, which then ran off its edge)
+        m_panelInner->layout()->activate();
+        const int bar = m_panelInner->sizeHint().height() + 2 > tall ? 18 : 0;
+        m_panel->setGeometry(w - 70 - kPanelWidth - bar, 64, kPanelWidth + bar, qMin(m_panelInner->sizeHint().height() + 2, tall));
+    }
     // the guide: while adjusting, in a window wide enough to give it room
     m_compareBox->setVisible(m_panel->isVisible() && m_spotAt >= 0);       // (the spotlight's sliders, when a face is picked)
     if (m_compareBox->isVisible()) {

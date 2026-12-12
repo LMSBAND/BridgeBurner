@@ -58,6 +58,8 @@ public:
     bool magnifying() const { return m_loupe; }
     bool showsClipping() const { return m_clipping; }
     bool comparing() const { return m_compare; }
+    bool panelDetached() const { return m_panelWindow != nullptr; }
+    void setPanelDetached(bool out) { detach(out); }
     QImage beforePicture() const { return m_beforeImage; }
     Look beforeLook() const { return m_beforeLook; }
     int spotCount() const { return int(m_spots.size()); }
@@ -248,7 +250,13 @@ private:
     bool m_clipping = false;
     QPixmap m_clipped;                  // what is clipped of the fitted picture, to lay over it
     QWidget *m_panel;
-    QWidget *m_panelInner;              // what is in it, which scrolls when the window is too short for all of it
+    QWidget *m_panelInner;
+    // The panel can come away from the lightbox into a window of its own, to be put anywhere,
+    // another screen too (kept so, and where it was, in the settings).
+    QWidget *m_panelWindow = nullptr;
+    QPushButton *m_detach;
+    void detach(bool out);
+    void showPanel(bool on);              // what is in it, which scrolls when the window is too short for all of it
     QSlider *m_sliders[Sliders] = {};
     QPushButton *m_headings[3] = {};    // "Light", "Colour", "Mixer": each folds its section away, or out (kept so)
     QString m_colouredFor;              // the colours the sliders were last given
