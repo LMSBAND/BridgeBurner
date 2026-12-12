@@ -5,8 +5,7 @@ Bridge Burner is licensed under the Anarchist Open-Source Commitment (AOSC)
 v0.4, whose text follows.
 
 What that covers: Bridge Burner's own source (the C++ program in src/, tests/
-and tools/, the packaging, and the earlier Python version in backend/ and
-frontend/), and the programs built from it. It does not cover the work of
+and tools/, and the packaging), and the programs built from it. It does not cover the work of
 others that is shipped beside Bridge Burner or built into it (Qt, LibRaw in
 third_party/libraw and the rest, listed in THIRD-PARTY.md), which stays under
 its own licences. The "larger work" of section 3(a) does not take those in.

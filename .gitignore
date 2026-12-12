@@ -1,18 +1,6 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
-.venv/
-*.egg-info/
-dist/
+# Builds
 build/
-
-# FFmpeg binaries (users download via setup_ffmpeg.bat)
-ffmpeg/
+dist/
 
 # IDE
 .idea/
@@ -26,14 +14,10 @@ Thumbs.db
 
 # Project
 *.log
-.bridge_burner_config.json
 
 # Claude Code
 .claude/
 
-# PyInstaller
-*.spec
+# Windows
 nul
-
-# Windows shortcuts
 *.lnk
