@@ -2437,6 +2437,21 @@ static void test_adjust()
         CHECK(!box.panelDetached() && panel->isVisible() && panel->parentWidget() == &box);
         QSettings().setValue("panel_detached", false);
     }
+    // adjusted: its thumbnail in the project is made from the adjusted picture; put back, it is the camera's again
+    {
+        auto *exposure = box.findChild<QSlider *>("slider0");
+        QString told;
+        const auto heard = QObject::connect(&box, &Lightbox::thumbnailChanged, [&told](const QString &f) { told = f; });
+        exposure->setValue(60);
+        const QString thumb = thumbnailFile(file, path);
+        CHECK(waitFor([&] { QApplication::processEvents(); return QFileInfo::exists(thumb + ".adjusted"); }, 15000));
+        CHECK(QImage(thumb).width() == ThumbnailSize || QImage(thumb).height() == ThumbnailSize);
+        CHECK_EQ(told, file);
+        exposure->setValue(0);
+        // (and the rest of what it has, here: nothing, by now)
+        CHECK(waitFor([&] { QApplication::processEvents(); return !QFileInfo::exists(thumb + ".adjusted"); }, 15000) || !Project(path).look(file).isPlain());
+        QObject::disconnect(heard);
+    }
     // a profile: the light and colour saved under a name, and put on a photo (its crop its own)
     {
         auto *contrast = box.findChild<QSlider *>("slider1");

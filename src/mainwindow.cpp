@@ -591,6 +591,8 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     });
     connect(m_lightbox, &Lightbox::originalAsked, this, &DetailPage::showOriginal);
 
+    // a photo adjusted in the lightbox: its thumbnail in the grid is the adjusted one
+    connect(m_lightbox, &Lightbox::thumbnailChanged, this, [this](const QString &file) { m_model->stale(file); });
     connect(m_lightbox, &Lightbox::changed, this, [this] {
         // (the grid is behind the lightbox, and is shown again as the filter has it when that closes)
         m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));

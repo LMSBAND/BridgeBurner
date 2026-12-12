@@ -612,6 +612,10 @@ Lightbox::Lightbox(Loader *loader, Toaster *toaster, QWidget *parent) : QWidget(
         slider->installEventFilter(this);
     mixBand(0);
     m_panel->hide();
+    m_thumbSoon = new QTimer(this);
+    m_thumbSoon->setSingleShot(true);
+    m_thumbSoon->setInterval(900);
+    connect(m_thumbSoon, &QTimer::timeout, this, &Lightbox::keepThumbnail);
     m_keep_soon = new QTimer(this);
     m_keep_soon->setSingleShot(true);
     m_keep_soon->setInterval(400);
@@ -796,6 +800,7 @@ void Lightbox::showCurrent()
     pickSpot(-1);
     m_fittedBefore = QPixmap();
     m_fittedBeforeOf.clear();
+    m_hasLook = adjustable && m_project && !m_project->look(f.filepath).isPlain();
     m_cropping = false;
     m_cropButton->setChecked(false);
     m_cropShape->hide();
@@ -812,6 +817,8 @@ void Lightbox::showCurrent()
         loadSmall();
     } else if (raw && m_cleanOf != f.filepath && hasKeptCleaning(f.filepath, m_project->path())) {
         startClean(f.filepath);         // cleaned before: it is read back, and shown cleaned
+    } else if (m_hasLook) {
+        loadSmall();                    // adjusted before: shown so, the sliders out or not
     }
     m_fittedOf.clear();
     update();
@@ -938,7 +945,7 @@ bool Lightbox::cleaningNow() const
 bool Lightbox::showsAdjusted() const
 {
     const QString file = currentFile();
-    return m_adjustedOf == file && !m_adjusted.isNull() && (m_panel->isVisible() || (m_cleaned && m_cleanOf == file));
+    return m_adjustedOf == file && !m_adjusted.isNull() && (m_panel->isVisible() || m_hasLook || (m_cleaned && m_cleanOf == file));
 }
 
 // ---- light and colour ---------------------------------------------------------------------
@@ -1398,6 +1405,30 @@ void Lightbox::turnBy(int quarters)
     lookChanged();
 }
 
+// The project's thumbnail of the shown photo, as it now is: made from the picture made here, if
+// anything was done to it (adjusted, or cleaned); if nothing is, the one the camera made, again.
+void Lightbox::keepThumbnail()
+{
+    if (m_files.isEmpty() || !m_project || m_adjustedOf != currentFile() || m_adjusted.isNull())
+        return;
+    const QString file = currentFile(), path = thumbnailFile(file, m_project->path());
+    keepLook();
+    const bool done = !m_project->look(file).isPlain() || (m_cleaned && m_cleanOf == file) || hasKeptCleaning(file, m_project->path());
+    const QImage small = m_adjusted.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    const QString mark = path + ".adjusted";
+    if (done) {
+        if (!saveJpeg(small, path, ThumbnailQuality))
+            return;
+        QFile(mark).open(QIODevice::WriteOnly);
+    } else if (QFileInfo::exists(mark)) {
+        QFile::remove(path);        // (put back as it was: the camera's again, made afresh)
+        QFile::remove(mark);
+    } else {
+        return;
+    }
+    emit thumbnailChanged(file);
+}
+
 void Lightbox::showPanel(bool on)
 {
     if (m_panelWindow)
@@ -1548,6 +1579,8 @@ void Lightbox::keepLook()
         return;
     if (!m_project->setLook(m_lookOf, m_lookWaiting))
         m_toaster->show(tr("The adjustments could not be saved"), "error");
+    if (m_lookOf == currentFile())
+        m_hasLook = !m_lookWaiting.isPlain();
     if (!m_stepping)
         remember(m_lookOf, m_lookWaiting);
     used(QFileInfo(m_lookOf).fileName());
@@ -1839,6 +1872,7 @@ void Lightbox::render()
             m_fittedOf.clear();
             update();
             makeBefore();
+            m_thumbSoon->start();
         }
         if (m_renderAgain) {
             m_renderAgain = false;

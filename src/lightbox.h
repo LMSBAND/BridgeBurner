@@ -75,6 +75,7 @@ public:
 signals:
     void changed();         // a photo was culled or kept
     void exported();        // a Quick JPG was made
+    void thumbnailChanged(const QString &file);     // a photo's thumbnail was made again from its adjustments
     void closed();
     void originalAsked(const QString &exportPath);     // the photo an export was made from is wanted
 
@@ -256,7 +257,10 @@ private:
     QWidget *m_panelWindow = nullptr;
     QPushButton *m_detach;
     void detach(bool out);
-    void showPanel(bool on);              // what is in it, which scrolls when the window is too short for all of it
+    void showPanel(bool on);
+    QTimer *m_thumbSoon;
+    bool m_hasLook = false;             // the shown photo has adjustments kept (it is shown with them, sliders out or not)                // a moment after the picture is made again: the thumbnail made from it
+    void keepThumbnail();              // what is in it, which scrolls when the window is too short for all of it
     QSlider *m_sliders[Sliders] = {};
     QPushButton *m_headings[3] = {};    // "Light", "Colour", "Mixer": each folds its section away, or out (kept so)
     QString m_colouredFor;              // the colours the sliders were last given
