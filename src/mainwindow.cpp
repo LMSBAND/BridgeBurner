@@ -1,7 +1,13 @@
 #include "mainwindow.h"
 #include "surface.h"
+#include <thread>
+#include <QDataStream>
+#include <QJsonArray>
+#include <QJsonObject>
+#include "raw.h"
 
 #include "cleaner.h"
+#include "clean.h"
 
 #include "apps.h"
 #include "images.h"
@@ -39,6 +45,12 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QCursor>
+#include <QPainterPath>
+#include <QMap>
+#include <QLocale>
+#include <QRandomGenerator>
+#include <QPointer>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QTextBrowser>
@@ -107,7 +119,7 @@ public:
         p->save();
         p->setRenderHint(QPainter::SmoothPixmapTransform);
         p->fillRect(cell, QColor(scheme().card));
-        p->setPen(QPen(QColor(f.culled ? QString::fromLatin1(colour::danger) : f.kept ? QString::fromLatin1(colour::lime)
+        p->setPen(QPen(QColor(f.culled ? QString::fromLatin1(colour::danger) : f.kept && m_model->keptEdges ? QString::fromLatin1(colour::lime)
                               : hover ? scheme().accent : scheme().bar), 3));
         p->drawRect(cell.adjusted(1, 1, -2, -2));
         // (the one a control surface's wheel has come to: ringed)
@@ -166,7 +178,15 @@ public:
             badge(p, &edits, "TIF", scheme().mark, colour::black);
         if (f.hasDarktable)
             badge(p, &edits, "DT", scheme().accent, colour::black);
+        if (m_model->cleaned(index.row())) {
+            // cleaned: a little thumbs up, top right
+            QRect up(cell.x() + 8, cell.y() + 8, cell.width() - 16, 18);
+            badge(p, &up, QString::fromUtf8("\xF0\x9F\x91\x8D"), colour::lime, colour::black, true);
+        }
         QRect state(cell.x() + 8, picture.bottom() - 18, cell.width() - 16, 18);
+        const QPair<QString, QString> extra = m_model->badge(f.filepath);
+        if (!extra.first.isEmpty())
+            badge(p, &state, extra.first, scheme().mark, colour::black);
         if (f.culled)
             badge(p, &state, "CULLED", colour::danger, colour::white, true);
         else if (f.kept)
@@ -283,6 +303,16 @@ void ProjectsPage::roll(int by)
         scroll->ensureWidgetVisible(card);
 }
 
+void ProjectsPage::rollTo(bool last)
+{
+    if (m_cardList.isEmpty())
+        return;
+    if (m_picked >= 0 && m_picked < m_cardList.size())
+        m_cardList[m_picked]->setStyleSheet(QString());
+    m_picked = last ? m_cardList.size() - 1 : 1;
+    roll(-1);       // (lit, and in view)
+}
+
 void ProjectsPage::openPicked()
 {
     if (m_picked >= 0 && m_picked < m_cardList.size())
@@ -349,6 +379,7 @@ void FileModel::setProject(const QString &path)
     m_project = path;
     m_pixmaps.clear();
     m_waiting.clear();
+    m_cleaned.clear();
 }
 
 void FileModel::setFiles(const QVector<FileInfo> &files)
@@ -374,8 +405,10 @@ QVariant FileModel::data(const QModelIndex &index, int role) const
     const FileInfo &f = m_files[index.row()];
     if (role == Qt::DisplayRole)
         return f.shown();
-    if (role == Qt::ToolTipRole)
-        return QStringLiteral("%1\n%2").arg(f.shown(), formatSize(f.size));
+    if (role == Qt::ToolTipRole) {
+        const QString extra = m_badges.value(f.filepath).second;
+        return QStringLiteral("%1\n%2").arg(f.shown(), formatSize(f.size)) + (extra.isEmpty() ? QString() : "\n" + extra);
+    }
     return QVariant();
 }
 
@@ -391,9 +424,32 @@ const QPixmap *FileModel::pixmap(int row)
     return nullptr;
 }
 
+bool FileModel::cleaned(int row) const
+{
+    const FileInfo &f = m_files[row];
+    if (f.type != FileType::Raw || f.isExport)
+        return false;
+    const auto had = m_cleaned.constFind(f.filepath);
+    if (had != m_cleaned.constEnd())
+        return *had;
+    const bool is = hasKeptCleaning(f.filepath, m_project);
+    m_cleaned.insert(f.filepath, is);
+    return is;
+}
+
+void FileModel::cleanedNow(const QString &file)
+{
+    m_cleaned.remove(file);
+    for (int row = 0; row < m_files.size(); ++row) {
+        if (m_files[row].filepath == file)
+            emit dataChanged(index(row), index(row));
+    }
+}
+
 void FileModel::stale(const QString &file)
 {
     m_pixmaps.remove(file);
+    m_cleaned.remove(file);
     for (int row = 0; row < m_files.size(); ++row) {
         if (m_files[row].filepath == file)
             emit dataChanged(index(row), index(row));
@@ -462,6 +518,10 @@ void FileGrid::leaveEvent(QEvent *event)
 
 // ---- DetailPage ----------------------------------------------------------------------------
 
+// (the folder view has a lot in its two bars: its buttons smaller than elsewhere)
+static const char *kSmallerButtons = "QPushButton { padding: 3px 9px; font-size: 12px; } QPushButton[kind=\"tab\"] { padding: 2px 8px; }"
+                                     " QLineEdit, QComboBox { padding: 2px 4px; font-size: 12px; }";
+
 DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWidget *parent)
     : QWidget(parent), m_loader(loader), m_toaster(toaster), m_lightbox(lightbox)
 {
@@ -482,6 +542,7 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     m_kept = label(QString(), "good");
     for (QLabel *l : {m_total, m_culled, m_kept})
         row->addWidget(l);
+    row->parentWidget()->setStyleSheet(kSmallerButtons);
     QPushButton *notes = button(tr("Notes"));
     QPushButton *deleteCulled = button(tr("Delete Culled"), "danger");
     notes->setObjectName("notesButton");
@@ -527,19 +588,77 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     tabs->setContentsMargins(20, 8, 20, 8);
     tabs->setSpacing(8);
     m_tabs = new QButtonGroup(this);
-    m_tabs->setExclusive(true);
+    m_tabs->setExclusive(false);    // (a state and a kind are lit together)
     m_exportsTab = nullptr;
-    const QVector<QPair<QString, QString>> names = {{"all", tr("All")}, {"unassigned", tr("Unassigned")}, {"kept", tr("Kept")}, {"culled", tr("Culled")},
-                                                    {"image", tr("Images")}, {"raw", tr("RAW")}, {"video", tr("Video")}, {"exports", tr("Exports")}, {"looked", tr("Looked At")}};
+    // In segments: what is in the three middle ones is taken together (Kept, RAW and Look-Alikes: the kept RAWs that have look-alikes)
+    const QVector<QPair<QString, QString>> names = {{"all", tr("All")}, {"|", ""}, {"unassigned", tr("Unassigned")}, {"kept", tr("Kept")}, {"culled", tr("Culled")}, {"|", ""},
+                                                    {"image", tr("Images")}, {"raw", tr("RAW")}, {"video", tr("Video")}, {"|", ""},
+                                                    {"alike", tr("Look-Alikes")}, {"|", ""}, {"when", ""}, {"|", ""}, {"shuffle", ""}, {"|", ""},
+                                                    {"exports", tr("Exports")}, {"looked", tr("Looked At")}};
+    tabs->setSpacing(2);
     for (const auto &name : names) {
+        if (name.first == "|") {
+            auto *line = new QFrame;
+            line->setFrameShape(QFrame::VLine);
+            line->setStyleSheet("color: #808080;");
+            line->setFixedWidth(2);
+            tabs->addSpacing(10);
+            tabs->addWidget(line);
+            tabs->addSpacing(10);
+            continue;
+        }
+        if (name.first == "when") {
+            // a day, or an hour of it: taken together with the rest
+            m_whenBox = dropdown();
+            m_whenBox->setObjectName("when");
+            m_whenBox->setFocusPolicy(Qt::NoFocus);
+            m_whenBox->setToolTip(tr("Only the photos taken on a day, or in an hour of it (taken together with the other tabs)"));
+            m_whenBox->setStyleSheet("QComboBox { padding: 1px 4px; }");
+            tabs->addWidget(m_whenBox);
+            connect(m_whenBox, QOverload<int>::of(&QComboBox::activated), this, [this](int index) { setWhen(m_whenBox->itemData(index).toString()); });
+            continue;
+        }
+        if (name.first == "shuffle") {
+            m_shuffle = button(tr("Shuffle"), "tab");
+            m_shuffle->setObjectName("shuffle");
+            m_shuffle->setCheckable(true);
+            m_shuffle->setToolTip(tr("The photos shown in an order of their own, for a change; click again for the usual order"));
+            tabs->addWidget(m_shuffle);
+            connect(m_shuffle, &QPushButton::clicked, this, [this](bool on) { setShuffled(on); });
+            continue;
+        }
         QPushButton *tab = button(name.second, "tab");
         tab->setCheckable(true);
         tab->setProperty("filter", name.first);
         m_tabs->addButton(tab);
         tabs->addWidget(tab);
-        connect(tab, &QPushButton::clicked, this, [this, tab] { setFilter(tab->property("filter").toString()); });
+        connect(tab, &QPushButton::clicked, this, [this, tab] {
+            // (a state or kind lit already, clicked again: let go of)
+            const QString it = tab->property("filter").toString();
+            if (m_filter == "all" && it == "alike" && m_alikeOn)
+                setFilter("anyalike");
+            else if (m_filter == "all" && (it == m_state || it == m_kind))
+                setFilter(it == m_state ? "anystate" : "anykind");
+            else
+                setFilter(it);
+        });
         if (name.first == "exports")
             m_exportsTab = tab;
+        if (name.first == "kept") {
+            m_keptEdges = button(tr("Green Edges"), "tab");
+            m_keptEdges->setObjectName("keptEdges");
+            m_keptEdges->setCheckable(true);
+            m_keptEdges->setChecked(QSettings().value("kept_edges", true).toBool());
+            m_keptEdges->setToolTip(tr("The kept photos edged in green, or not"));
+            m_keptEdges->hide();
+            tabs->addWidget(m_keptEdges);
+            connect(m_keptEdges, &QPushButton::clicked, this, [this](bool on) {
+                QSettings().setValue("kept_edges", on);
+                show();
+            });
+        }
+        if (name.first == "alike")
+            tab->setToolTip(tr("Photos that are all basically the same, side by side: the sharpest, least noisy of each set first, marked BEST"));
     }
     tabs->addStretch();
     // Every photo that is shown (what the tab and the search let through), kept or culled at once.
@@ -548,15 +667,33 @@ DetailPage::DetailPage(Loader *loader, Toaster *toaster, Lightbox *lightbox, QWi
     cullAll->setObjectName("cullAll");
     keepAll->setToolTip(tr("Keeps every photo shown below: what the tab and the search let through"));
     cullAll->setToolTip(tr("Culls every photo shown below: what the tab and the search let through"));
-    tabs->addWidget(keepAll);
-    tabs->addWidget(cullAll);
+    // (up in the bar with the project's name: the tabs' row has no room for them)
+    row->insertSpacing(2, 24);
+    row->insertWidget(3, keepAll);
+    row->insertWidget(4, cullAll);
     connect(keepAll, &QPushButton::clicked, this, [this] { markShown(false); });
     connect(cullAll, &QPushButton::clicked, this, [this] { markShown(true); });
+    m_cullRest = button(tr("Cull All but the Best"), "danger");
+    m_cullRest->setObjectName("cullRest");
+    m_cullRest->setToolTip(tr("Of each set of look-alikes shown, culls all but the one marked BEST (what you kept is left as it is)"));
+    m_cullRest->hide();
+    row->insertWidget(5, m_cullRest);
+    connect(m_cullRest, &QPushButton::clicked, this, [this] { cullRest(); });
+    auto *undo = new QShortcut(QKeySequence::Undo, this);
+    undo->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(undo, &QShortcut::activated, this, [this] { undoMarks(); });
+    m_alikeAgain = button(tr("Look Again"));
+    m_alikeAgain->setObjectName("alikeAgain");
+    m_alikeAgain->setToolTip(tr("Looks the photos over for look-alikes again, new ones too: the sets and their BEST made afresh"));
+    m_alikeAgain->hide();
+    row->insertWidget(6, m_alikeAgain);
+    connect(m_alikeAgain, &QPushButton::clicked, this, [this] { alikeAgain(); });
     m_search = new QLineEdit;
     m_search->setObjectName("search");
     m_search->setPlaceholderText(tr("Search by name (Ctrl+F)"));
     m_search->setClearButtonEnabled(true);
-    m_search->setFixedWidth(240);
+    m_search->setFixedWidth(200);
+    filters->setStyleSheet(kSmallerButtons);
     tabs->addWidget(m_search);
     connect(m_search, &QLineEdit::textChanged, this, [this] { show(); });
     auto *find = new QShortcut(QKeySequence::Find, this);
@@ -667,6 +804,17 @@ void DetailPage::roll(int by)
     m_grid->viewport()->update();
 }
 
+void DetailPage::rollTo(bool last)
+{
+    const int rows = m_model->rowCount();
+    if (rows <= 0)
+        return;
+    const QModelIndex to = m_model->index(last ? rows - 1 : 0, 0);
+    m_grid->setCurrentIndex(to);
+    m_grid->scrollTo(to);
+    m_grid->viewport()->update();
+}
+
 void DetailPage::openPicked()
 {
     if (m_grid->currentIndex().isValid())
@@ -677,9 +825,32 @@ void DetailPage::setFilter(const QString &filter)
 {
     // Looked At, asked for while it is up: the other order (the ones looked at longest first; then the latest first again).
     m_lookedLongest = filter == "looked" && m_filter == "looked" && !m_lookedLongest;
-    m_filter = filter;
+    static const QStringList states = {"unassigned", "kept", "culled"}, kinds = {"image", "raw", "video"};
+    if (filter == "exports" || filter == "looked") {
+        m_filter = filter;
+    } else {
+        // a state and a kind together: Kept and RAW, the kept RAWs; All, any of either
+        if (m_filter != "all" || filter == "all")
+            m_state.clear(), m_kind.clear(), m_alikeOn = false;
+        m_filter = "all";
+        if (states.contains(filter))
+            m_state = filter;
+        else if (kinds.contains(filter))
+            m_kind = filter;
+        else if (filter == "anystate")
+            m_state.clear();
+        else if (filter == "anykind")
+            m_kind.clear();
+        else if (filter == "alike")
+            m_alikeOn = true;
+        else if (filter == "anyalike")
+            m_alikeOn = false;
+    }
     for (QAbstractButton *tab : m_tabs->buttons()) {
-        const bool it = tab->property("filter").toString() == filter;
+        const QString name = tab->property("filter").toString();
+        const bool it = m_filter != "all" ? name == m_filter
+                        : name == "all" ? m_state.isEmpty() && m_kind.isEmpty() && !m_alikeOn
+                                        : (name == m_state || name == m_kind || (name == "alike" && m_alikeOn));
         tab->setChecked(it);
         if (tab->property("filter").toString() == "looked") {
             tab->setText(!it ? tr("Looked At") : m_lookedLongest ? tr("Looked At: longest") : tr("Looked At: latest"));
@@ -689,8 +860,42 @@ void DetailPage::setFilter(const QString &filter)
     show();
 }
 
+bool DetailPage::passes(const FileInfo &f) const
+{
+    return (m_state.isEmpty() || (m_state == "unassigned" && !f.culled && !f.kept) || (m_state == "kept" && f.kept) || (m_state == "culled" && f.culled))
+           && (m_kind.isEmpty() || typeName(f.type) == m_kind) && (m_when.isEmpty() || takenOf(f).startsWith(m_when));
+}
+
 void DetailPage::show()
 {
+    if (m_takenOf != m_project.path() && m_project.isOpen()) {
+        m_takenOf = m_project.path();
+        m_taken.clear();
+        m_when.clear();
+        whenFill();
+        if (!m_takenReading)
+            readTaken();
+    }
+    // the look-alikes kept in the project: its tags
+    if (m_alikeOf != m_project.path()) {
+        m_alike.clear();
+        m_alikeStamp.clear();
+        m_sets.clear();
+        m_why.clear();
+        m_alikeOf = m_project.path();
+        const QJsonObject kept = m_project.metadata.value("look_alikes").toObject();
+        m_alikeRan = !kept.isEmpty();
+        for (const QJsonValue &set : kept.value("sets").toArray()) {
+            QStringList stems;
+            for (const QJsonValue &stem : set.toArray())
+                stems << stem.toString();
+            if (stems.size() > 1)
+                m_sets.append(stems);
+        }
+        const QJsonObject why = kept.value("why").toObject();
+        for (auto it = why.begin(); it != why.end(); ++it)
+            m_why.insert(it.key(), it.value().toString());
+    }
     QVector<FileInfo> files;
     if (m_filter == "exports") {
         files = m_project.exports;
@@ -708,11 +913,30 @@ void DetailPage::show()
             const Project::Looked x = looked.value(a.filename), y = looked.value(b.filename);
             return longest ? x.seconds > y.seconds : x.at > y.at;
         });
+    } else if (m_alikeOn) {
+        // the sets, the best of each first; each photo's files (a RAW and its JPEG) together
+        if (!m_alikeRan && !m_reading)
+            readAlikes();               // (never looked for in this project)
+        // (of each set, what the state and the kind let through; a set of which fewer than two photos are left, not shown)
+        QHash<QString, QVector<FileInfo>> byStem;
+        for (const FileInfo &f : m_project.files) {
+            if (passes(f))
+                byStem[stemOf(f.filename)].append(f);
+        }
+        for (const QStringList &set : m_sets) {
+            int left = 0;
+            for (const QString &stem : set)
+                left += byStem.contains(stem);
+            if (left < 2)
+                continue;
+            for (int k = 0; k < set.size(); ++k) {
+                for (const FileInfo &f : byStem.value(set[k]))
+                    files.append(f);
+            }
+        }
     } else {
         for (const FileInfo &f : m_project.files) {
-            const bool in = m_filter == "all" || (m_filter == "unassigned" && !f.culled && !f.kept) || (m_filter == "kept" && f.kept)
-                            || (m_filter == "culled" && f.culled) || typeName(f.type) == m_filter;
-            if (in)
+            if (passes(f))
                 files.append(f);
         }
     }
@@ -725,9 +949,52 @@ void DetailPage::show()
         }
         files = named;
     }
+    {
+        // the tags of the look-alikes, wherever the photos are shown: BEST OF n on the best of a set, ALIKE on the rest
+        QHash<QString, int> setOf;
+        for (int n = 0; n < m_sets.size(); ++n) {
+            for (const QString &stem : m_sets[n])
+                setOf.insert(stem, n);
+        }
+        QHash<QString, QPair<QString, QString>> badges;
+        for (const FileInfo &f : files) {
+            const QString stem = stemOf(f.filename);
+            const auto at = setOf.constFind(stem);
+            if (at == setOf.constEnd())
+                continue;
+            const QStringList &set = m_sets[*at];
+            if (set[0] == stem)
+                badges.insert(f.filepath, {tr("BEST OF %1").arg(set.size()), tr("The best of %n look-alikes: %1", nullptr, int(set.size())).arg(m_why.value(stem))});
+            else
+                badges.insert(f.filepath, {tr("ALIKE"), tr("One of %n look-alikes (Look-Alikes shows them together)", nullptr, int(set.size()))});
+        }
+        m_model->setBadges(badges);
+    }
+    m_keptEdges->setVisible(m_filter == "all" && m_state == "kept");
+    m_model->keptEdges = !m_keptEdges->isVisible() || m_keptEdges->isChecked();
+    if (m_seed && m_filter == "all") {
+        // shuffled: by its stem (a RAW and its JPEG side by side); a set of look-alikes, by its best, together
+        QHash<QString, QString> leader;
+        if (m_alikeOn) {
+            for (const QStringList &set : m_sets)
+                for (const QString &stem : set)
+                    leader.insert(stem, set[0]);
+        }
+        auto key = [&](const FileInfo &f) {
+            const QString stem = stemOf(f.filename);
+            return qHash(leader.value(stem, stem), uint(m_seed));
+        };
+        std::stable_sort(files.begin(), files.end(), [&](const FileInfo &a, const FileInfo &b) { return key(a) < key(b); });
+    }
     m_model->setFiles(files);
     m_grid->setVisible(!files.isEmpty());
     m_empty->setVisible(files.isEmpty());
+    const bool alikes = m_alikeOn && m_filter == "all";
+    m_empty->setText(alikes && m_reading ? tr("Looking the photos over for look-alikes: %1 of %2...").arg(m_readCount ? m_readCount->load() : 0).arg(m_readOf)
+                     : alikes ? tr("No look-alikes here: no two photos are basically the same")
+                                           : tr("No files match the current filter"));
+    m_cullRest->setVisible(alikes && !files.isEmpty());
+    m_alikeAgain->setVisible(alikes && !m_reading);
     m_total->setText(tr("%n files", nullptr, m_project.files.size()));
     m_culled->setText(tr("%1 culled").arg(m_project.culledCount()));
     m_kept->setText(tr("%1 kept").arg(m_project.keptCount()));
@@ -762,6 +1029,313 @@ void DetailPage::mark(int row, bool culled)
         m_toaster->show(culled ? tr("Marked as culled") : tr("Marked as kept"), culled ? "error" : "success");
     else
         m_toaster->show(tr("Failed to update file"), "error");
+    show();
+    emit marked();
+}
+
+void DetailPage::readAlikes()
+{
+    // what is read already, from the project (whatever has not changed since)
+    const QString project = m_project.path(), store = thumbnailDir(project) + "/alike.dat";
+    if (m_alike.isEmpty()) {
+        QFile f(store);
+        if (f.open(QIODevice::ReadOnly)) {
+            QDataStream in(&f);
+            QHash<QString, QPair<QString, QByteArray>> kept;
+            in >> kept;
+            for (auto it = kept.cbegin(); it != kept.cend(); ++it) {
+                const AlikeReading r = AlikeReading::fromBytes(it.value().second);
+                m_alike.insert(it.key(), r);
+                m_alikeStamp.insert(it.key(), it.value().first);
+            }
+        }
+    }
+    // each photo once: from its JPEG if it has one (quicker), else from its RAW's own picture
+    struct Job { QString stem, path, stamp; };
+    QHash<QString, Job> jobs;
+    for (const FileInfo &f : m_project.files) {
+        if (f.type != FileType::Raw && f.type != FileType::Image)
+            continue;
+        const QString stem = stemOf(f.filename);
+        Job &job = jobs[stem];
+        if (job.path.isEmpty() || f.type == FileType::Image)
+            job = Job{stem, f.filepath, QString::number(QFileInfo(f.filepath).lastModified().toMSecsSinceEpoch()) + ":" + QString::number(f.size)};
+    }
+    QVector<Job> todo;
+    QHash<QString, AlikeReading> readings;
+    for (const Job &job : jobs) {
+        if (m_alikeStamp.value(job.stem) == job.stamp && m_alike.value(job.stem).ok)     // (one read the old way is read again)
+            readings.insert(job.stem, m_alike.value(job.stem));
+        else
+            todo.append(job);
+    }
+    m_reading = true;
+    m_readCount = std::make_shared<std::atomic<int>>(0);
+    m_readOf = int(todo.size());
+    auto count = m_readCount;
+    auto fresh = std::make_shared<QVector<AlikeReading>>(todo.size());
+    auto sets = std::make_shared<QVector<QStringList>>();
+    auto why = std::make_shared<QHash<QString, QString>>();
+    auto progress = new QTimer(this);
+    connect(progress, &QTimer::timeout, this, [this] {
+        if (m_alikeOn && m_reading)
+            m_empty->setText(tr("Looking the photos over for look-alikes: %1 of %2...").arg(m_readCount->load()).arg(m_readOf));
+    });
+    progress->start(250);
+    m_loader->run(this, [=] {
+        std::atomic<int> next{0};
+        std::vector<std::thread> pool;
+        for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t) {
+            pool.emplace_back([&] {
+                for (int i; (i = next++) < todo.size();) {
+                    const QImage picture = loadImage(todo[i].path, 1200);
+                    const PhotoFacts facts = isRawExt(extOf(todo[i].path)) ? rawFacts(todo[i].path) : jpegFacts(todo[i].path);
+                    (*fresh)[i] = readAlike(picture, todo[i].stem, facts.taken);
+                    ++*count;
+                }
+            });
+        }
+        for (auto &t : pool)
+            t.join();
+        // all of them, in the order they were taken; then the sets
+        QHash<QString, AlikeReading> all = readings;
+        for (int i = 0; i < todo.size(); ++i)
+            all.insert(todo[i].stem, (*fresh)[i]);
+        QStringList stems = all.keys();
+        std::sort(stems.begin(), stems.end(), [&](const QString &a, const QString &b) {
+            const AlikeReading &x = all[a], &y = all[b];
+            return x.taken != y.taken ? x.taken < y.taken : a < b;
+        });
+        QVector<AlikeReading> ordered;
+        for (const QString &stem : stems)
+            ordered.append(all[stem]);
+        for (const QVector<int> &set : alikeSets(ordered)) {
+            QStringList named;
+            for (int i : set)
+                named << stems[i];
+            why->insert(named[0], whyBest(ordered, set));
+            sets->append(named);
+        }
+    }, [=] {
+        progress->deleteLater();
+        m_reading = false;
+        if (m_project.path() != project)
+            return;         // (left meanwhile)
+        for (int i = 0; i < todo.size(); ++i) {
+            m_alike.insert(todo[i].stem, (*fresh)[i]);
+            m_alikeStamp.insert(todo[i].stem, todo[i].stamp);
+        }
+        m_sets = *sets;
+        m_why = *why;
+        m_alikeRan = true;
+        QJsonArray keptSets;
+        for (const QStringList &set : m_sets)
+            keptSets.append(QJsonArray::fromStringList(set));
+        QJsonObject keptWhy;
+        for (auto it = m_why.cbegin(); it != m_why.cend(); ++it)
+            keptWhy.insert(it.key(), it.value());
+        QJsonObject metadata = loadMetadata(project);
+        metadata["look_alikes"] = QJsonObject{{"looked", QDateTime::currentDateTime().toString(Qt::ISODate)}, {"sets", keptSets}, {"why", keptWhy}};
+        if (saveMetadata(project, metadata))
+            m_project.metadata["look_alikes"] = metadata["look_alikes"];
+        if (!todo.isEmpty()) {
+            QHash<QString, QPair<QString, QByteArray>> kept;
+            for (auto it = m_alike.cbegin(); it != m_alike.cend(); ++it)
+                kept.insert(it.key(), {m_alikeStamp.value(it.key()), it.value().toBytes()});
+            QFile f(store);
+            if (f.open(QIODevice::WriteOnly)) {
+                QDataStream out(&f);
+                out << kept;
+            }
+        }
+        show();
+    });
+}
+
+void DetailPage::setShuffled(bool on)
+{
+    m_seed = on ? QRandomGenerator::global()->generate() | 1 : 0;
+    m_shuffle->setChecked(on);
+    show();
+}
+
+QString DetailPage::takenOf(const FileInfo &f) const
+{
+    const QString taken = m_taken.value(f.filename);
+    return !taken.isEmpty() ? taken : f.modified.toString("yyyy-MM-dd HH:mm");
+}
+
+void DetailPage::whenFill()
+{
+    const QSignalBlocker quiet(m_whenBox);
+    m_whenBox->clear();
+    m_whenBox->addItem(m_takenReading ? tr("Any time (reading when...)") : tr("Any time"), QString());
+    QMap<QString, int> days, hours;
+    for (const FileInfo &f : m_project.files) {
+        const QString taken = takenOf(f);
+        if (taken.size() < 13)
+            continue;
+        ++days[taken.left(10)];
+        ++hours[taken.left(13)];
+    }
+    const QLocale locale;
+    for (auto day = days.cbegin(); day != days.cend(); ++day) {
+        const QDate date = QDate::fromString(day.key(), "yyyy-MM-dd");
+        m_whenBox->addItem(QStringLiteral("%1 (%2)").arg(locale.toString(date, "ddd d MMM yyyy")).arg(day.value()), day.key());
+        int inDay = 0;
+        for (auto hour = hours.lowerBound(day.key()); hour != hours.cend() && hour.key().startsWith(day.key()); ++hour)
+            ++inDay;
+        if (inDay < 2)
+            continue;           // (one hour of it: the day says as much)
+        for (auto hour = hours.lowerBound(day.key()); hour != hours.cend() && hour.key().startsWith(day.key()); ++hour) {
+            const int h = hour.key().mid(11, 2).toInt();
+            m_whenBox->addItem(QStringLiteral("      %1:00 - %2:00 (%3)").arg(h, 2, 10, QChar('0')).arg((h + 1) % 24, 2, 10, QChar('0')).arg(hour.value()), hour.key());
+        }
+    }
+    m_whenBox->setCurrentIndex(qMax(0, m_whenBox->findData(m_when)));
+}
+
+void DetailPage::readTaken()
+{
+    const QString project = m_project.path(), store = thumbnailDir(project) + "/taken.dat";
+    QHash<QString, QPair<QString, QString>> kept;
+    {
+        QFile f(store);
+        if (f.open(QIODevice::ReadOnly)) {
+            QDataStream in(&f);
+            in >> kept;
+        }
+    }
+    struct Job { QString name, path, stamp; bool raw; };
+    QVector<Job> todo;
+    QHash<QString, QString> known;
+    for (const FileInfo &f : m_project.files) {
+        if (f.type != FileType::Raw && f.type != FileType::Image)
+            continue;
+        const QString stamp = QString::number(f.modified.toMSecsSinceEpoch()) + ":" + QString::number(f.size);
+        const auto had = kept.constFind(f.filename);
+        if (had != kept.constEnd() && had->first == stamp)
+            known.insert(f.filename, had->second);
+        else
+            todo.append({f.filename, f.filepath, stamp, f.type == FileType::Raw});
+    }
+    m_taken = known;
+    if (todo.isEmpty()) {
+        whenFill();
+        return;
+    }
+    m_takenReading = true;
+    whenFill();
+    auto found = std::make_shared<QVector<QString>>(todo.size());
+    m_loader->run(this, [=] {
+        std::atomic<int> next{0};
+        std::vector<std::thread> pool;
+        for (unsigned t = 0; t < std::max(2u, std::thread::hardware_concurrency()); ++t) {
+            pool.emplace_back([&] {
+                for (int i; (i = next++) < todo.size();)
+                    (*found)[i] = todo[i].raw ? rawFacts(todo[i].path).taken : jpegFacts(todo[i].path).taken;
+            });
+        }
+        for (auto &t : pool)
+            t.join();
+    }, [=] {
+        m_takenReading = false;
+        if (m_project.path() != project)
+            return;         // (left meanwhile)
+        QHash<QString, QPair<QString, QString>> all;
+        for (auto it = m_taken.cbegin(); it != m_taken.cend(); ++it)
+            all.insert(it.key(), {QString(), it.value()});
+        for (auto it = kept.cbegin(); it != kept.cend(); ++it)
+            if (m_taken.contains(it.key()))
+                all[it.key()].first = it.value().first;
+        for (int i = 0; i < todo.size(); ++i) {
+            m_taken.insert(todo[i].name, (*found)[i]);
+            all.insert(todo[i].name, {todo[i].stamp, (*found)[i]});
+        }
+        QFile f(store);
+        if (f.open(QIODevice::WriteOnly)) {
+            QDataStream out(&f);
+            out << all;
+        }
+        whenFill();
+        show();
+    });
+}
+
+void DetailPage::rememberMarks(const QString &what)
+{
+    const QJsonObject now = loadMetadata(m_project.path());
+    m_undo.append({m_project.path(), what, now.value("culled_files"), now.value("kept_files")});
+    if (m_undo.size() > 20)
+        m_undo.removeFirst();
+}
+
+bool DetailPage::undoMarks()
+{
+    while (!m_undo.isEmpty() && m_undo.last().project != m_project.path())
+        m_undo.removeLast();        // (another project's)
+    if (m_undo.isEmpty()) {
+        m_toaster->show(tr("Nothing to take back"), "info");
+        return false;
+    }
+    const Marks was = m_undo.takeLast();
+    QJsonObject metadata = loadMetadata(was.project);
+    metadata["culled_files"] = was.culled.isUndefined() ? QJsonArray() : was.culled;
+    metadata["kept_files"] = was.kept.isUndefined() ? QJsonArray() : was.kept;
+    if (!saveMetadata(was.project, metadata)) {
+        m_toaster->show(tr("Failed to update the photos"), "error");
+        return false;
+    }
+    refresh();
+    m_toaster->show(tr("%1 taken back").arg(was.what), "success");
+    emit marked();
+    return true;
+}
+
+void DetailPage::alikeAgain()
+{
+    if (m_reading)
+        return;
+    readAlikes();
+    show();
+}
+
+void DetailPage::cullRest()
+{
+    // of each set shown: all but its best, and not what was kept
+    QSet<QString> best;
+    for (const QStringList &set : m_sets)
+        best.insert(set[0]);
+    QStringList names;
+    int sets = 0;
+    QSet<QString> seen;
+    for (const FileInfo &f : m_model->files()) {
+        const QString stem = stemOf(f.filename);
+        if (best.contains(stem) && !seen.contains(stem)) {
+            seen.insert(stem);
+            ++sets;
+        }
+        if (!best.contains(stem) && !f.kept && !f.culled && !f.isExport)
+            names << f.filename;
+    }
+    if (names.isEmpty()) {
+        m_toaster->show(tr("Nothing to cull: the rest are kept or culled already"), "info");
+        return;
+    }
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Cull All but the Best"));
+    box.setText(tr("Cull %n file(s): all but the best of each of the %1 sets shown? What you kept is left as it is.", nullptr, names.size()).arg(sets));
+    QPushButton *yes = box.addButton(tr("Cull %1").arg(names.size()), QMessageBox::AcceptRole);
+    yes->setObjectName("cullRestYes");
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() != yes)
+        return;
+    rememberMarks(tr("Cull All but the Best"));
+    if (m_project.markAll(names, true))
+        m_toaster->show(tr("Culled %n photo(s). Ctrl+Z takes it back", nullptr, names.size()), "error");
+    else
+        m_toaster->show(tr("Failed to update the photos"), "error");
     show();
     emit marked();
 }
@@ -806,8 +1380,9 @@ void DetailPage::markShown(bool culled)
             return;
         }
     }
+    rememberMarks(culled ? tr("Cull All") : tr("Keep All"));
     if (m_project.markAll(names, culled))
-        m_toaster->show(culled ? tr("Culled %n photo(s)", nullptr, names.size()) : tr("Kept %n photo(s)", nullptr, names.size()), culled ? "error" : "success");
+        m_toaster->show(culled ? tr("Culled %n photo(s). Ctrl+Z takes it back", nullptr, names.size()) : tr("Kept %n photo(s). Ctrl+Z takes it back", nullptr, names.size()), culled ? "error" : "success");
     else
         m_toaster->show(tr("Failed to update the photos"), "error");
     show();
@@ -942,6 +1517,26 @@ SettingsPage::SettingsPage(Loader *loader, Toaster *toaster, QWidget *parent) : 
         setBackgroundCleanIso(m_backgroundIso->itemData(index).toInt());
         emit backgroundChanged();
     });
+
+    box->addSpacing(16);
+    box->addWidget(label(tr("Control Surface"), "h3"));
+    box->addWidget(label(tr("Any surface that speaks Mackie Control, plugged in by USB: its faders are the Adjust sliders, its wheel and buttons go round the window."), "muted"));
+    auto *surfaceRow = new QHBoxLayout;
+    m_surfaces = dropdown();
+    m_surfaces->setObjectName("surfaces");
+    m_surfaces->setMinimumWidth(320);
+    surfaceRow->addWidget(m_surfaces);
+    QPushButton *rescan = button(tr("Look Again"));
+    rescan->setObjectName("surfacesAgain");
+    surfaceRow->addWidget(rescan);
+    surfaceRow->addStretch();
+    box->addLayout(surfaceRow);
+    connect(rescan, &QPushButton::clicked, this, [this] { surfacesFill(); emit surfaceChosen(); });
+    connect(m_surfaces, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        Surface::choose(m_surfaces->itemData(index).toString());
+        emit surfaceChosen();
+    });
+    surfacesFill();
 
     box->addSpacing(16);
     box->addWidget(label(tr("Other Programs"), "h3"));
@@ -1122,8 +1717,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         switch (note) {
         case Surface::Up: surfaceMove(1, 0); break;
         case Surface::Down: surfaceMove(-1, 0); break;
-        case Surface::Rewind: surfaceMove(0, -1); break;
-        case Surface::Forward: surfaceMove(0, 1); break;
+        case Surface::Left: surfaceMove(0, -1); break;
+        case Surface::Right: surfaceMove(0, 1); break;
+        case Surface::Rewind:
+        case Surface::Forward:
+            // the first photo (or project) there is, or the last: down among them
+            surfaceMove(-m_surfaceRow, 0);
+            if (m_stack->currentWidget() == m_detail)
+                m_detail->rollTo(note == Surface::Forward);
+            else if (m_stack->currentWidget() == m_projects)
+                m_projects->rollTo(note == Surface::Forward);
+            break;
         case Surface::Play:
         case Surface::Enter: surfacePress(); break;
         case Surface::Record:
@@ -1159,6 +1763,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     // The settings are not a place to go to: like Help, they come up over wherever one is, and
     // going away from them leaves that as it was.
     m_settings = new SettingsPage(m_loader, m_toaster);
+    connect(m_settings, &SettingsPage::surfaceChosen, this, [this] {
+        m_surface->close();
+        if (m_surface->open())
+            m_lightbox->surfaceRefresh();
+    });
     m_settingsDialog = new QDialog(this);
     m_settingsDialog->setObjectName("settingsDialog");
     m_settingsDialog->setWindowTitle(tr("Bridge Burner Settings"));
@@ -1188,6 +1797,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_navImport, &QPushButton::clicked, this, [this] { showView("import"); });
     connect(settings, &QPushButton::clicked, this, &MainWindow::showSettings);
     connect(m_detail, &DetailPage::marked, m_cleaner, &BackgroundCleaner::marksChanged);
+    connect(m_cleaner, &BackgroundCleaner::cleaned, m_detail, &DetailPage::cleanedNow);     // (its thumbs up)
     connect(help, &QPushButton::clicked, this, &MainWindow::showHelp);
     connect(notice, &QPushButton::clicked, this, &MainWindow::showNotice);
     connect(m_projects, &ProjectsPage::opened, this, &MainWindow::openProject);
@@ -1207,20 +1817,34 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     showView("projects");
 }
 
+void SettingsPage::surfacesFill()
+{
+    const QSignalBlocker quiet(m_surfaces);
+    m_surfaces->clear();
+    m_surfaces->addItem(tr("Found by its name (QCon, Mackie, X-Touch...)"), QString());
+    const QString picked = Surface::chosen();
+    QStringList names = Surface::devices();
+    if (!picked.isEmpty() && !names.contains(picked))
+        names.prepend(picked);      // (chosen, and not plugged in now)
+    for (const QString &name : names)
+        m_surfaces->addItem(name, name);
+    m_surfaces->setCurrentIndex(qMax(0, m_surfaces->findData(picked)));
+}
+
 QVector<QVector<QPushButton *>> MainWindow::surfaceRows() const
 {
     QVector<QVector<QPushButton *>> rows;
     if (m_stack->currentWidget() == m_detail) {
         QVector<QPushButton *> tabs;        // the filter's tabs, and Keep All and Cull All beside them
         for (QPushButton *b : m_detail->findChildren<QPushButton *>()) {
-            if (b->isVisible() && (b->property("filter").isValid() || b->objectName() == "keepAll" || b->objectName() == "cullAll"))
+            if (b->isVisible() && b->property("filter").isValid())
                 tabs.append(b);
         }
         std::sort(tabs.begin(), tabs.end(), [](QPushButton *a, QPushButton *b) { return a->mapToGlobal(QPoint()).x() < b->mapToGlobal(QPoint()).x(); });
         rows.append(tabs);
         QVector<QPushButton *> top;
-        for (const char *name : {"backButton", "notesButton", "deleteCulled"}) {
-            if (QPushButton *b = m_detail->findChild<QPushButton *>(name))
+        for (const char *name : {"backButton", "keepAll", "cullAll", "cullRest", "alikeAgain", "notesButton", "deleteCulled"}) {
+            if (QPushButton *b = m_detail->findChild<QPushButton *>(name); b && b->isVisible())
                 top.append(b);
         }
         rows.append(top);
@@ -1265,14 +1889,108 @@ void MainWindow::surfacePress()
             m_projects->openPicked();
         return;
     }
-    QPushButton *it = m_surfaceLit;
-    surfaceMove(-m_surfaceRow, 0);      // (back down to the photos: what it opens is likely to be gone to)
-    if (it)
-        it->click();
+    QPointer<QPushButton> it = m_surfaceLit;
+    if (!it)
+        return;
+    it->click();
+    // the ring stays on the row it was on, on what was pressed (Import, a tab...), wherever that is now;
+    // if it is not there any more (Back), down among the photos
+    if (m_surfaceLit) {
+        m_surfaceLit->setStyleSheet(QString());
+        m_surfaceLit = nullptr;
+    }
+    const QVector<QVector<QPushButton *>> rows = surfaceRows();
+    for (int r = 0; it && r < rows.size(); ++r) {
+        const int at = int(rows[r].indexOf(it.data()));
+        if (at >= 0) {
+            m_surfaceRow = r + 1;
+            m_surfaceAt = at;
+            surfaceMove(0, 0);      // (lit)
+            return;
+        }
+    }
+    m_surfaceRow = 0;
+    m_surfaceAt = -1;
+}
+
+// ---- the loupe ---------------------------------------------------------------------------
+
+namespace {
+const int kLoupeRadius = 120;
+const double kLoupeZoom = 2.2;
+}
+
+Loupe::Loupe(QMainWindow *window) : QWidget(window), m_window(window)
+{
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+    hide();
+    m_follow = new QTimer(this);
+    m_follow->setInterval(30);
+    connect(m_follow, &QTimer::timeout, this, [this] {
+        const QPoint at = m_window->mapFromGlobal(QCursor::pos());
+        if (!m_window->rect().contains(at)) {
+            if (!m_under.isNull()) {
+                m_under = QPixmap();
+                update();
+            }
+            return;
+        }
+        // what is under it, read from the window beneath (the glass is no part of that)
+        const int side = int(2 * kLoupeRadius / kLoupeZoom) + 2;
+        QWidget *beneath = m_window->centralWidget();
+        const QPoint inside = beneath->mapFrom(m_window, at);
+        m_under = beneath->grab(QRect(inside - QPoint(side / 2, side / 2), QSize(side, side)));
+        m_at = at;
+        update();
+    });
+}
+
+void Loupe::toggle()
+{
+    if (isVisible()) {
+        m_follow->stop();
+        hide();
+        return;
+    }
+    setGeometry(m_window->rect());
+    raise();
+    show();
+    m_follow->start();
+}
+
+void Loupe::paintEvent(QPaintEvent *)
+{
+    if (m_under.isNull())
+        return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const QRect ring(m_at - QPoint(kLoupeRadius, kLoupeRadius), QSize(2 * kLoupeRadius, 2 * kLoupeRadius));
+    QPainterPath round;
+    round.addEllipse(ring);
+    p.setClipPath(round);
+    p.fillRect(ring, Qt::black);
+    p.drawPixmap(ring, m_under);
+    p.setClipping(false);
+    p.setPen(QPen(QColor(scheme().accent), 3));
+    p.drawEllipse(ring);
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    // Z, outside the lightbox and anything typed in: the loupe over the window, or away
+    if (event->type() == QEvent::KeyPress && !m_lightbox->isOpen() && isActiveWindow()) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (key->key() == Qt::Key_Z && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) && widget
+            && widget->window() == this && !qobject_cast<QLineEdit *>(widget) && !qobject_cast<QPlainTextEdit *>(widget) && !widget->inherits("QComboBox")) {
+            if (!m_loupe)
+                m_loupe = new Loupe(this);
+            m_loupe->toggle();
+            return true;
+        }
+    }
     if (event->type() != QEvent::KeyPress || m_lightbox->isOpen() || !isActiveWindow())
         return QMainWindow::eventFilter(watched, event);
     auto *widget = qobject_cast<QWidget *>(watched);
@@ -1303,6 +2021,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::showView(const QString &view)
 {
+    if (m_loupe && m_loupe->isVisible())
+        m_loupe->raise();
     if (m_surfaceLit) {
         m_surfaceLit->setStyleSheet(QString());
         m_surfaceLit = nullptr;
@@ -1512,6 +2232,8 @@ void MainWindow::showNotice()
 void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);
+    if (m_loupe)
+        m_loupe->setGeometry(rect());
     if (m_lightbox && centralWidget())
         m_lightbox->setGeometry(centralWidget()->rect());
 }

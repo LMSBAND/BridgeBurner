@@ -3,6 +3,7 @@
 #include "apps.h"
 #include "clean.h"
 #include "images.h"
+#include <QCryptographicHash>
 #include "raw.h"
 #include "surface.h"
 #include "faces.h"
@@ -706,6 +707,14 @@ void Lightbox::reload()
     update();
 }
 
+// The adjusted picture last made of a photo, kept in the project: what is shown of it at once,
+// while its adjustments are put on again (and not the camera's own picture, then the adjusted one).
+static QString adjustedPicture(const QString &file, const QString &projectPath)
+{
+    return previewDir(projectPath) + "/" + stemOf(file) + "_"
+           + QString::fromLatin1(QCryptographicHash::hash(file.toUtf8(), QCryptographicHash::Md5).toHex().left(10)) + "_adjusted.jpg";
+}
+
 void Lightbox::ask(int index)
 {
     if (index < 0 || index >= m_files.size())
@@ -713,6 +722,23 @@ void Lightbox::ask(int index)
     const FileInfo &f = m_files[index];
     if (f.type == FileType::Other || m_had.contains(f.filepath))
         return;         // (a video is asked for too: a still of it)
+    const QString adjusted = adjustedPicture(f.filepath, m_project->path());
+    if ((f.type == FileType::Raw || f.type == FileType::Image) && !f.isExport && QFileInfo::exists(adjusted) && !m_project->look(f.filepath).isPlain()) {
+        const QString file = f.filepath;
+        auto image = std::make_shared<QImage>();
+        m_loader->run(this, [=] { image->load(adjusted); }, [=] {
+            if (image->isNull()) {
+                m_loader->preview(file, m_project->path(), m_bound, index);
+                return;
+            }
+            m_had.insert(file, *image);
+            if (file == currentFile()) {
+                m_fittedOf.clear();
+                update();
+            }
+        });
+        return;
+    }
     m_loader->preview(f.filepath, m_project->path(), m_bound, index);
 }
 
@@ -1243,14 +1269,21 @@ void Lightbox::setSurface(Surface *surface)
             recent(1);          // the arrows: back and forth through other photos' settings
         } else if (note == Surface::Right && m_panel->isVisible()) {
             recent(-1);
-        } else if (note == Surface::Rewind) {
-            step(-1);
-        } else if (note == Surface::Forward) {
+        } else if (note == Surface::Left) {
+            step(-1);           // (the sliders away: the photo before, and the next)
+        } else if (note == Surface::Right) {
             step(1);
+        } else if (note == Surface::Rewind) {
+            step(-m_index);     // the first photo of the reel
+        } else if (note == Surface::Forward) {
+            step(int(m_files.size()) - 1 - m_index);    // ...and the last
         } else if (note == Surface::Stop) {
             shut();
         } else if (note == Surface::Record) {
             adjust(!m_adjust->isChecked());     // Record: the sliders out, or away
+        } else if (note == Surface::Play && !m_play->isVisible()) {
+            // Play again, on a photo: back to the gallery (a moment on, so the window does not take the same press as one to open it)
+            QTimer::singleShot(0, this, [this] { shut(); });
         } else if (note == Surface::Play || note == Surface::Enter) {
             play();
         } else if (!m_panel->isVisible()) {
@@ -1416,13 +1449,19 @@ void Lightbox::keepThumbnail()
     const bool done = !m_project->look(file).isPlain() || (m_cleaned && m_cleanOf == file) || hasKeptCleaning(file, m_project->path());
     const QImage small = m_adjusted.scaled(ThumbnailSize, ThumbnailSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     const QString mark = path + ".adjusted";
+    const QString whole = adjustedPicture(file, m_project->path());
     if (done) {
         if (!saveJpeg(small, path, ThumbnailQuality))
             return;
         QFile(mark).open(QIODevice::WriteOnly);
+        saveJpeg(m_adjusted, whole, 90);
+        m_had.insert(file, m_adjusted);
     } else if (QFileInfo::exists(mark)) {
         QFile::remove(path);        // (put back as it was: the camera's again, made afresh)
         QFile::remove(mark);
+        QFile::remove(whole);
+        m_had.remove(file);
+        ask(m_index);
     } else {
         return;
     }

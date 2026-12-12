@@ -53,6 +53,7 @@ public:
     void setSurface(Surface *surface);
     void surfaceRefresh() { surfaceShow(); }    // (it was had again: its faders and screen put as the sliders are)  // a control surface, the window's: the sliders go on its faders while they are out
     bool isOpen() const { return isVisible(); }
+    int index() const { return m_index; }     // (the photo shown, of the reel)
     void reload();      // the photo again: it may have been edited in darktable meanwhile
     QString currentFile() const { return m_files.value(m_index).filepath; }
     bool magnifying() const { return m_loupe; }

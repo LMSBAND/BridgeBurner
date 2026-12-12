@@ -2,8 +2,11 @@
 // them, speaking Mackie Control over MIDI (an iCON QCon, a Mackie Control, a
 // Behringer X-Touch...). The lightbox puts its sliders on the faders.
 //
-// On Linux the surface is its raw MIDI device (/dev/snd/midiC<card>D0), read
-// and written as it is: nothing else is needed. Elsewhere there is none yet.
+// It is reached through what each system has built in, so nothing else is
+// needed: on Linux its raw MIDI device (/dev/snd/midiC<card>D0), on a Mac
+// CoreMIDI, on Windows the system's MIDI (winmm). Which device it is: the one
+// named in the settings ("surface"), or else the first whose name is a known
+// surface's. Any surface that speaks Mackie Control will do.
 //
 // What Mackie Control says, in little:
 //   a fader moved      pitch bend on channel 0 to 7 (8: the master), 14 bits
@@ -18,6 +21,7 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QSocketNotifier;
@@ -50,16 +54,19 @@ class Surface : public QObject
 public:
     explicit Surface(QObject *parent = nullptr);
     ~Surface() override;
-    static QString find(QString *name = nullptr);       // the device of the first surface there is ("": none)
+    static QStringList devices();                       // the MIDI devices there are, by name
+    static QString chosen();                            // the one named in the settings ("": found by its name)
+    static void choose(const QString &name);
     bool open();            // false: there is none, or another program has it (why() says)
     void close();
-    bool isOpen() const { return m_fd >= 0; }
+    bool isOpen() const { return m_open; }
     QString why() const { return m_why; }
     QString name() const { return m_name; }
     void fader(int strip, int value);
     void text(int row, int strip, const QString &text);
     bool touched(int strip) const { return strip >= 0 && strip < 9 && m_touched[strip]; }
     void lamp(int note, bool on);       // a button's lamp
+    void received(const QByteArray &bytes);     // what came in from it (on the window's thread)
     enum { Up = 0x60, Down = 0x61, Left = 0x62, Right = 0x63, Select = 0x18, BankLeft = 0x2E, BankRight = 0x2F, ChannelLeft = 0x30, ChannelRight = 0x31, Rewind = 0x5B, Forward = 0x5C, Stop = 0x5D, Play = 0x5E, Record = 0x5F, Enter = 0x53 };
 
 signals:
@@ -69,10 +76,19 @@ signals:
     void wheelTurned(int clicks);
     void released(int strip);       // a fader let go of
 
+
 private:
+    bool send(const QByteArray &message);
+    bool m_open = false;
+#if defined(Q_OS_LINUX)
     void read();
     int m_fd = -1;
     QSocketNotifier *m_notifier = nullptr;
+#elif defined(Q_OS_MAC)
+    unsigned m_client = 0, m_in = 0, m_out = 0, m_source = 0, m_destination = 0;     // (CoreMIDI's references)
+#elif defined(Q_OS_WIN)
+    void *m_inHandle = nullptr, *m_outHandle = nullptr;
+#endif
     SurfaceParser m_parser;
     bool m_touched[9] = {};
     // What each fader last said of itself, and when, and what it was last told: a fader is not

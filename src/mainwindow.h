@@ -2,6 +2,11 @@
 // as a grid with the lightbox over it, Import, Settings.
 #pragma once
 
+#include "alike.h"
+#include <QJsonValue>
+#include <atomic>
+#include <memory>
+
 #include "project.h"
 
 #include <QAbstractListModel>
@@ -40,6 +45,7 @@ public:
     void reload();
     bool eventFilter(QObject *watched, QEvent *event) override;
     void roll(int by);          // the next project picked (or the one before): a control surface's wheel
+    void rollTo(bool last);     // ...the first, or the last
     void openPicked();
 
 signals:
@@ -68,6 +74,9 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     const QPixmap *pixmap(int row);                         // null: not read yet (it is asked for)
     void stale(const QString &file);                        // its thumbnail is of an earlier edit
+    // what is written on a card besides (BEST, on the best of a set of look-alikes), and said when the mouse is over it
+    void setBadges(const QHash<QString, QPair<QString, QString>> &badges) { m_badges = badges; }
+    QPair<QString, QString> badge(const QString &file) const { return m_badges.value(file); }
 
 private:
     Loader *m_loader;
@@ -75,6 +84,12 @@ private:
     QVector<FileInfo> m_files;
     QCache<QString, QPixmap> m_pixmaps;
     QSet<QString> m_waiting;
+    QHash<QString, QPair<QString, QString>> m_badges;
+    mutable QHash<QString, bool> m_cleaned;     // (read when a card is first painted)
+public:
+    bool cleaned(int row) const;                // a RAW whose cleaning is kept
+    bool keptEdges = true;                      // a kept photo's card edged in green (the Kept tab can turn it off)
+    void cleanedNow(const QString &file);       // ...it is now
 };
 
 class FileGrid : public QListView
@@ -109,7 +124,19 @@ public:
     void setFilter(const QString &filter);
     void markShown(bool culled);    // every photo the filter and the search show, culled or kept
     void roll(int by);          // the next photo picked (or the one before): a control surface's wheel
+    void rollTo(bool last);     // ...the first, or the last
     void openPicked();          // ...and shown in the lightbox
+    void cullRest();
+    void cleanedNow(const QString &file) { m_model->cleanedNow(file); }
+    // Keep All, Cull All, Cull All but the Best: each can be taken back (Ctrl+Z), the latest first,
+    // to what every photo was before it
+    bool undoMarks();
+    void alikeAgain();          // the look-alikes looked for again, new photos too; the sets made afresh            // of every set of look-alikes shown, all but the best (what is kept left as it is)
+    bool readingAlikes() const { return m_reading; }
+    bool readingTaken() const { return m_takenReading; }
+    void setWhen(const QString &when) { m_when = when; show(); }
+    void setShuffled(bool on);
+    int alikeSetCount() const { return int(m_sets.size()); }
 
 signals:
     void back();
@@ -117,6 +144,7 @@ signals:
 
 private:
     void show();            // the files the filter lets through, and the numbers
+    bool passes(const FileInfo &f) const;   // ...by the state and the kind lit
     void showOriginal(const QString &exportPath);   // the photo an export was made from, in the lightbox
     void mark(int row, bool culled);
     void deleteCulled();
@@ -124,7 +152,24 @@ private:
     Toaster *m_toaster;
     Lightbox *m_lightbox;
     Project m_project;
-    QString m_filter = "all";
+    QString m_filter = "all";       // all (the photos, narrowed by the two below), exports, or looked
+    // Unassigned / Kept / Culled, and Images / RAW / Video, taken together: "" is any
+    QString m_state, m_kind;
+    bool m_alikeOn = false;         // ...and only the look-alikes, in their sets
+    // ...and only those taken on a day, or in an hour of it ("2024-06-14", "2024-06-14 19"; "": any time).
+    // When each was taken is read from it once, in the background, and kept in the project (.thumbnails/taken.dat).
+    QString m_when;
+    QComboBox *m_whenBox;
+    QHash<QString, QString> m_taken;            // by filename: "yyyy-MM-dd HH:mm"
+    QString m_takenOf;
+    bool m_takenReading = false;
+    void readTaken();
+    void whenFill();
+    QString takenOf(const FileInfo &f) const;
+    // Shuffled: in an order of its own (the same until shuffled again), a RAW and its JPEG together, a set of look-alikes together
+    QPushButton *m_shuffle;
+    QPushButton *m_keptEdges;       // (with Kept lit: the green edges of the kept photos, or none)
+    quint32 m_seed = 0;
     bool m_lookedLongest = false;       // the Looked At tab: by how long each was looked at, not by when
     QLineEdit *m_search;    // only the files with this in their name are shown
     FileModel *m_model;
@@ -134,6 +179,24 @@ private:
     QPlainTextEdit *m_notes;
     QButtonGroup *m_tabs;
     QPushButton *m_exportsTab;
+    // Look-Alikes: photos that are all basically the same, in sets, the best of each first (src/alike.h).
+    // Each photo is read once (a RAW and its JPEG as one) and kept in the project's .thumbnails/alike.dat.
+    QHash<QString, AlikeReading> m_alike;       // by the photo's stem
+    QHash<QString, QString> m_alikeStamp;       // ...and what it was read from (its edit stamp)
+    QString m_alikeOf;                          // the project they are of
+    QVector<QStringList> m_sets;                // stems, the best first
+    QHash<QString, QString> m_why;              // the best of a set's stem: why it is the best
+    bool m_reading = false;
+    std::shared_ptr<std::atomic<int>> m_readCount;
+    int m_readOf = 0;
+    QPushButton *m_cullRest, *m_alikeAgain;
+    // The sets are kept in the project ("look_alikes" in its metadata) and stay as they are, tags on
+    // the photos in every view, until looked for again (Look Again): new photos are not in them until then.
+    bool m_alikeRan = false;
+    struct Marks { QString project, what; QJsonValue culled, kept; };
+    QVector<Marks> m_undo;
+    void rememberMarks(const QString &what);
+    void readAlikes();
 };
 
 // ---- settings ----------------------------------------------------------------------------
@@ -149,6 +212,7 @@ signals:
     void updatesAsked();
     void coloursPicked(const QString &name);
     void backgroundChanged();       // cleaning in the background was turned on or off, or its ISO changed
+    void surfaceChosen();           // another control surface picked
 
 private:
     Loader *m_loader;
@@ -160,10 +224,30 @@ private:
     QCheckBox *m_background;
     QComboBox *m_backgroundIso;
     QCheckBox *m_sideBySide;
+    QComboBox *m_surfaces;          // which MIDI device is the control surface
+    void surfacesFill();
     QCheckBox *m_editors;           // the Open in GIMP and Open in darktable buttons shown
 };
 
 // ---- the window --------------------------------------------------------------------------
+// A magnifying glass over the whole window (Z, outside the lightbox): wherever the mouse is, what is
+// under it larger, in a ring. It takes no clicks; what is under it is clicked as ever.
+class Loupe : public QWidget
+{
+public:
+    explicit Loupe(QMainWindow *window);
+    void toggle();
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+
+private:
+    QMainWindow *m_window;
+    QTimer *m_follow;
+    QPixmap m_under;
+    QPoint m_at;
+};
+
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -205,6 +289,10 @@ private:
     QVector<QPushButton *> m_navRow;
     int m_surfaceRow = 0, m_surfaceAt = -1;
     QPushButton *m_surfaceLit = nullptr;
+    Loupe *m_loupe = nullptr;
+public:
+    bool loupeOn() const { return m_loupe && m_loupe->isVisible(); }
+private:
 
     QPushButton *m_navProjects, *m_navImport;
     QDialog *m_settingsDialog = nullptr;

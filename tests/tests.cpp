@@ -11,6 +11,7 @@
 #include "importpage.h"
 #include "light.h"
 #include "lightbox.h"
+#include "alike.h"
 #include "mainwindow.h"
 #include "project.h"
 #include "raw.h"
@@ -1578,6 +1579,51 @@ static QByteArray photo(int w, int h, const QColor &sky, const QColor &ground)
     return bytes;
 }
 
+// A busy scene (blocks of every brightness and colour), the same one for the same seed; moved over a little,
+// and softened, as a burst's frames are.
+static QImage busyScene(int seed, int shift = 0, int soften = 0)
+{
+    QImage image(1200, 800, QImage::Format_RGB32);
+    image.fill(QColor(90, 110, 130));
+    QPainter p(&image);
+    QRandomGenerator rng(seed);
+    for (int k = 0; k < 160; ++k) {
+        p.fillRect(QRect(rng.bounded(1200) + shift, rng.bounded(800), 20 + rng.bounded(140), 20 + rng.bounded(140)),
+                   QColor(rng.bounded(256), rng.bounded(256), rng.bounded(256)));
+    }
+    p.end();
+    for (int k = 0; k < soften; ++k)
+        image = image.scaled(600, 400, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).scaled(1200, 800, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return image;
+}
+
+static QByteArray jpegOf(const QImage &image)
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "JPEG", 92);
+    return bytes;
+}
+
+static void test_alike()
+{
+    const AlikeReading a = readAlike(busyScene(1), "a_0001", ""), b = readAlike(busyScene(1, 12, 2), "a_0002", ""),
+                       c = readAlike(busyScene(1, 6, 1), "a_0003", ""), other = readAlike(busyScene(2), "a_0004", "");
+    CHECK(a.ok && b.ok && other.ok);
+    CHECK(alike(a, b) && alike(a, c));          // the same, moved and softened
+    CHECK(!alike(a, other));                    // another scene
+    CHECK(a.sharp > c.sharp && c.sharp > b.sharp);
+    CHECK(AlikeReading::fromBytes(a.toBytes()).sharp == a.sharp);
+    const QVector<QVector<int>> sets = alikeSets({b, other, a, c});
+    CHECK_EQ(sets.size(), 1);
+    if (!sets.isEmpty()) {
+        CHECK_EQ(sets[0].size(), 3);
+        CHECK_EQ(sets[0][0], 2);                // the sharpest first
+        CHECK(whyBest({b, other, a, c}, sets[0]).startsWith("sharpest"));
+    }
+}
+
 static void test_window()
 {
     QTemporaryDir dir;
@@ -1616,7 +1662,7 @@ static void test_window()
     auto *grid = w.findChild<FileGrid *>();
     CHECK(grid != nullptr);
     CHECK_EQ(grid->model()->rowCount(), 7);
-    CHECK(waitFor([&] { return QDir(beach + "/.thumbnails").entryList(QDir::Files).size() == 6; }));
+    CHECK(waitFor([&] { return QDir(beach + "/.thumbnails").entryList({"*.jpg"}, QDir::Files).size() == 6; }));
     wait(400);
     shot(&w, "2-grid");
 
@@ -1628,9 +1674,26 @@ static void test_window()
     CHECK_EQ(grid->model()->rowCount(), 1);
     detail->setFilter("image");
     CHECK_EQ(grid->model()->rowCount(), 5);
+    // a state and a kind together: unassigned images; a lit tab clicked again lets go of it
+    detail->setFilter("unassigned");                // (Images still lit: the unassigned images)
+    CHECK_EQ(grid->model()->rowCount(), 5);
+    QPushButton *rawTab = nullptr, *allTab = nullptr;
+    for (QPushButton *b : w.findChildren<QPushButton *>()) {
+        if (b->property("filter").toString() == "raw")
+            rawTab = b;
+        if (b->property("filter").toString() == "all")
+            allTab = b;
+    }
+    rawTab->click();
+    CHECK_EQ(grid->model()->rowCount(), 1);
+    CHECK(rawTab->isChecked() && !allTab->isChecked());
+    rawTab->click();
+    CHECK(!rawTab->isChecked());
+    CHECK_EQ(grid->model()->rowCount(), 7);         // (unassigned, of any kind)
     detail->setFilter("exports");
     CHECK_EQ(grid->model()->rowCount(), 0);
     detail->setFilter("all");
+    CHECK(allTab->isChecked());
 
     // the lightbox: the first photo, and the keys
     Lightbox *box = w.lightbox();
@@ -1851,6 +1914,20 @@ static void test_window()
         after.load();
         CHECK_EQ(after.culledCount(), 0);
         CHECK_EQ(after.keptCount(), all);
+        CHECK(at->undoMarks());             // Keep All taken back: as it was before it
+        after.load();
+        CHECK_EQ(after.culledCount(), culledBefore + unassigned);
+        CHECK(at->undoMarks());
+        CHECK(at->undoMarks());
+        after.load();
+        CHECK_EQ(after.culledCount(), culledBefore);        // (and the Cull All before them)
+        CHECK_EQ(after.keptCount(), keptBefore);
+        QTimer::singleShot(300, [&] {       // (Keep All again, for what follows: the culled ones too)
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->findChild<QPushButton *>("markAll")->click();
+        });
+        keepAll->click();
+        after.load();
         // ...and put back as it was, for what follows
         after.markAll(QStringList(), true);
         QJsonObject was = before.metadata, now = loadMetadata(beach);
@@ -1858,6 +1935,119 @@ static void test_window()
         now["kept_files"] = was.value("kept_files");
         CHECK(saveMetadata(beach, now));
         at->refresh();
+        at->setFilter("all");
+        w.showView("projects");
+    }
+    // the time: the days they were taken (and the hours), taken together with the rest; shuffled, the same photos in another order
+    {
+        w.openProject(beach);
+        DetailPage *at = w.detail();
+        CHECK(waitFor([&] { QApplication::processEvents(); return !at->readingTaken(); }, 30000));
+        auto *when = w.findChild<QComboBox *>("when");
+        CHECK(when && when->count() >= 2);
+        auto *grid = w.findChild<FileGrid *>();
+        auto *model = static_cast<FileModel *>(grid->model());
+        const int all = grid->model()->rowCount();
+        at->setWhen(when->itemData(1).toString());
+        CHECK(grid->model()->rowCount() > 0 && grid->model()->rowCount() <= all);
+        auto *edges = w.findChild<QPushButton *>("keptEdges");
+        CHECK(edges && !edges->isVisible());
+        at->setFilter("kept");
+        CHECK(edges->isVisible() && model->keptEdges);
+        edges->click();
+        CHECK(!model->keptEdges);
+        edges->click();
+        at->setFilter("all");
+        CHECK(!edges->isVisible() && model->keptEdges);
+        at->setWhen("1999-01-01");
+        CHECK_EQ(grid->model()->rowCount(), 0);
+        at->setWhen(QString());
+        CHECK_EQ(grid->model()->rowCount(), all);
+        CHECK(QFile::exists(beach + "/.thumbnails/taken.dat"));
+        QStringList before, shuffled;
+        for (const FileInfo &f : model->files())
+            before << f.filename;
+        at->setShuffled(true);
+        for (const FileInfo &f : model->files())
+            shuffled << f.filename;
+        CHECK_EQ(shuffled.size(), before.size());
+        QStringList a = before, b = shuffled;
+        a.sort();
+        b.sort();
+        CHECK(a == b);
+        at->setShuffled(false);
+        QStringList again;
+        for (const FileInfo &f : model->files())
+            again << f.filename;
+        CHECK(again == before);
+        // Z: the loupe over the window, and away
+        QApplication::setActiveWindow(&w);
+        key(&w, Qt::Key_Z);
+        CHECK(w.loupeOn());
+        key(&w, Qt::Key_Z);
+        CHECK(!w.loupeOn());
+        w.showView("projects");
+    }
+    // Look-Alikes: photos that are basically the same in sets, the best first, BEST on it; the rest culled at a click
+    {
+        const QString birds = library + "/Birds";
+        Project::create(birds);
+        put(birds + "/JPEG/b_0001.jpg", jpegOf(busyScene(5, 0, 2)));
+        put(birds + "/JPEG/b_0002.jpg", jpegOf(busyScene(5, 8, 0)));       // (the sharp one)
+        put(birds + "/JPEG/b_0003.jpg", jpegOf(busyScene(5, 4, 1)));
+        put(birds + "/JPEG/b_0004.jpg", jpegOf(busyScene(9)));
+        w.openProject(birds);
+        DetailPage *at = w.detail();
+        at->setFilter("kept");          // (Kept and Look-Alikes: none kept yet, so none)
+        at->setFilter("alike");
+        CHECK(waitFor([&] { QApplication::processEvents(); return !at->readingAlikes(); }, 30000));
+        CHECK_EQ(w.findChild<FileGrid *>()->model()->rowCount(), 0);
+        at->setFilter("unassigned");    // (Unassigned and Look-Alikes)
+        CHECK_EQ(at->alikeSetCount(), 1);
+        auto *files = w.findChild<FileGrid *>();
+        auto *model = static_cast<FileModel *>(files->model());
+        CHECK_EQ(model->rowCount(), 3);
+        CHECK(model->files().size() == 3 && model->files()[0].filename.endsWith("b_0002.jpg"));
+        CHECK(model->files().size() == 3 && model->badge(model->files()[0].filepath).first == "BEST OF 3");
+        CHECK(QFile::exists(birds + "/.thumbnails/alike.dat"));
+        shot(&w, "2b-look-alikes");
+        QTimer::singleShot(300, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->findChild<QPushButton *>("cullRestYes")->click();
+        });
+        w.findChild<QPushButton *>("cullRest")->click();
+        Project after(birds);
+        after.load();
+        CHECK_EQ(after.culledCount(), 2);
+        CHECK(at->undoMarks());             // taken back: nothing culled
+        after.load();
+        CHECK_EQ(after.culledCount(), 0);
+        CHECK(!at->undoMarks());            // (nothing more)
+        QTimer::singleShot(300, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->findChild<QPushButton *>("cullRestYes")->click();
+        });
+        w.findChild<QPushButton *>("cullRest")->click();
+        after.load();
+        CHECK_EQ(after.culledCount(), 2);
+        CHECK_EQ(files->model()->rowCount(), 0);        // (unassigned look-alikes: only the best is left, and a set of one is none)
+        // the sets are the project's: kept, tags in every view; a new look-alike is not in them until Look Again
+        CHECK(loadMetadata(birds).value("look_alikes").toObject().value("sets").toArray().size() == 1);
+        at->setFilter("all");
+        bool tagged = false;
+        for (const FileInfo &f : model->files())
+            tagged = tagged || model->badge(f.filepath).first == "BEST OF 3";
+        CHECK(tagged);
+        put(birds + "/JPEG/b_0005.jpg", jpegOf(busyScene(5, 2, 0)));
+        at->refresh();
+        at->setFilter("alike");
+        wait(300);
+        CHECK(!at->readingAlikes());
+        CHECK(loadMetadata(birds).value("look_alikes").toObject().value("sets").toArray().at(0).toArray().size() == 3);
+        w.findChild<QPushButton *>("alikeAgain")->click();
+        CHECK(waitFor([&] { QApplication::processEvents(); return !at->readingAlikes(); }, 30000));
+        CHECK(loadMetadata(birds).value("look_alikes").toObject().value("sets").toArray().at(0).toArray().size() == 4);
+        CHECK(!after.metadata.value("culled_files").toArray().contains("JPEG/b_0002.jpg"));
         at->setFilter("all");
         w.showView("projects");
     }
@@ -1874,7 +2064,8 @@ static void test_window()
         w.surfaceMove(0, 1);
         CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "unassigned");
         w.surfacePress();
-        CHECK(!w.surfaceLit());         // (pressed: back down to the photos)
+        CHECK(w.surfaceLit() && w.surfaceLit()->property("filter").toString() == "unassigned");     // (pressed: the ring stays on the row)
+        w.surfaceMove(-1, 0);
         CHECK(w.detail()->findChild<QPushButton *>("backButton"));
         w.surfaceMove(2, 0);
         CHECK(w.surfaceLit() && w.surfaceLit()->objectName() == "backButton");
@@ -1899,6 +2090,33 @@ static void test_window()
             CHECK(!w.surfaceLit());
         }
         w.detail()->setFilter("all");
+        // Play on a photo opens it; Play again goes back to the gallery (and stays there)
+        if (Surface *surface = w.findChild<Surface *>()) {
+            auto *lightbox = w.findChild<Lightbox *>();
+            auto *photos = w.detail()->findChild<FileGrid *>();
+            photos->setCurrentIndex(photos->model()->index(0, 0));     // (the wheel's ring on the first)
+            // Forward and Rewind: the last photo and the first; then Play opens the one ringed
+            auto note = [](int n) { return QByteArray("\x90", 1) + char(n) + QByteArray("\x7F", 1); };
+            surface->received(note(Surface::Forward));
+            CHECK_EQ(photos->currentIndex().row(), photos->model()->rowCount() - 1);
+            surface->received(note(Surface::Rewind));
+            CHECK_EQ(photos->currentIndex().row(), 0);
+            const QByteArray play("\x90\x5E\x7F", 3);
+            surface->received(play);
+            wait(100);
+            CHECK(lightbox->isOpen());
+            surface->received(note(Surface::Forward));      // (in the lightbox: the last of the reel; Right and Left, one by one)
+            CHECK_EQ(lightbox->index(), photos->model()->rowCount() - 1);
+            surface->received(note(Surface::Left));
+            CHECK_EQ(lightbox->index(), photos->model()->rowCount() - 2);
+            surface->received(note(Surface::Rewind));
+            CHECK_EQ(lightbox->index(), 0);
+            surface->received(play);
+            wait(100);
+            CHECK(!lightbox->isOpen());
+        } else {
+            CHECK(false);
+        }
     }
     // the GIMP and darktable buttons can be put away; and Adobe is answered as it deserves
     {
@@ -2446,6 +2664,7 @@ static void test_adjust()
         const QString thumb = thumbnailFile(file, path);
         CHECK(waitFor([&] { QApplication::processEvents(); return QFileInfo::exists(thumb + ".adjusted"); }, 15000));
         CHECK(QImage(thumb).width() == ThumbnailSize || QImage(thumb).height() == ThumbnailSize);
+        CHECK(!QDir(previewDir(path)).entryList({"*_adjusted.jpg"}).isEmpty());      // (and the whole adjusted picture, shown at once next time)
         CHECK_EQ(told, file);
         exposure->setValue(0);
         // (and the rest of what it has, here: nothing, by now)
@@ -2712,6 +2931,7 @@ int main(int argc, char **argv)
         {"raw", test_raw},
         {"clean", test_clean},
         {"light", test_light},
+        {"alike", test_alike},
         {"darktable_edits", test_darktable_edits},
         {"project", test_project},
         {"convert", test_convert},
